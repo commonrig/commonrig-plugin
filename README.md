@@ -6,7 +6,7 @@ Connects Claude Code to CommonRig and adds capture in one install. Optional: the
 
 From the public marketplace: `/plugin marketplace add commonrig/commonrig-plugin` in Claude Code (or `claude plugin marketplace add commonrig/commonrig-plugin` in a terminal), then `claude plugin install commonrig@commonrig`. The public repo holds the newest signed release only, and a new release reaches it by itself.
 
-From a checkout of this folder: `claude plugin marketplace add ./plugin`, then `claude plugin install commonrig@commonrig`. Its tools connect to your own address for agents, `https://dev.commonrig.com/mcp`, with nothing to fill in: one sign-in reaches every workspace you tick there, and a session picks one with `in_workspace`. An install from before 0.22.0 keeps the workspace address it was given, `https://<host>/w/<workspace>/mcp`, and that still works; change it under `/config` (CommonRig MCP address) to move to the one address, then sign in again. Node 20 or later is needed for capture.
+From a checkout of this folder: `claude plugin marketplace add ./plugin`, then `claude plugin install commonrig@commonrig`. Its tools connect to your own address for agents, `https://app.commonrig.com/mcp`, with nothing to fill in: one sign-in reaches every workspace you tick there, and a session picks one with `in_workspace`. An install from before 0.22.0 keeps the workspace address it was given, `https://<host>/w/<workspace>/mcp`, and that still works; change it under `/config` (CommonRig MCP address) to move to the one address, then sign in again. Node 20 or later is needed for capture.
 
 ## Update
 

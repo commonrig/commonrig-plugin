@@ -1,7 +1,7 @@
 // src/cli.ts
 import { spawn as spawn4 } from "node:child_process";
 import { homedir as homedir4, hostname as hostname3 } from "node:os";
-import { join as join18 } from "node:path";
+import { join as join19 } from "node:path";
 import { createInterface as createInterface2 } from "node:readline";
 
 // src/auth.ts
@@ -31,7 +31,7 @@ async function withLock(path, now, fn, waitMs = WAIT_MS) {
     const current = now + Date.now() - started;
     const modified = await stat(path).then((info) => info.mtimeMs, () => current);
     if (current - modified > STALE_MS) await rm(path, { force: true }).catch(() => void 0);
-    else await new Promise((resolve4) => setTimeout(resolve4, waitMs * (0.5 + Math.random())));
+    else await new Promise((resolve5) => setTimeout(resolve5, waitMs * (0.5 + Math.random())));
   }
   return null;
 }
@@ -73,7 +73,7 @@ async function writeAtomic(file, text) {
         await rm2(temp, { force: true });
         throw error;
       }
-      await new Promise((resolve4) => setTimeout(resolve4, 20 * (attempt + 1)));
+      await new Promise((resolve5) => setTimeout(resolve5, 20 * (attempt + 1)));
     }
   }
 }
@@ -134,30 +134,42 @@ async function mcpCall(options, name, args) {
   if (!response.ok) throw new Error(`call failed: ${response.status}`);
   const reply = parseBody(response.headers.get("content-type") ?? "", await response.text());
   const text = reply.result?.content?.[0]?.text;
-  if (reply.error || !reply.result || reply.result.isError || typeof text !== "string") throw new Error("call refused");
+  if (reply.error || !reply.result || reply.result.isError || typeof text !== "string") throw new Error(`call refused${refusalCode(text)}`);
   return text;
+}
+function refusalCode(text) {
+  if (typeof text !== "string") return "";
+  try {
+    const code = JSON.parse(text).error?.code;
+    return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? `: ${code}` : "";
+  } catch {
+    return "";
+  }
 }
 function mcpTransport(options) {
   assertSafeUrl(options.url);
   const post = options.fetch ?? fetch;
   return {
-    async send(batch) {
+    async send(batch, dest) {
       const token3 = await options.getToken();
       if (!token3) throw new Error("not signed in");
+      const { held, ...rest } = batch;
+      const args = dest ? { ...rest, in_workspace: dest } : { ...rest, ...held ? { held } : {} };
       const response = await post(options.url, {
         method: "POST",
         // A redirect must not carry the bearer to another host
         redirect: "error",
         signal: AbortSignal.timeout(options.timeoutMs ?? 1e4),
         headers: { authorization: `Bearer ${token3}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "prompt_log", arguments: batch } })
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "prompt_log", arguments: args } })
       });
       if (response.status === 401) await options.onUnauthorized?.();
       if (!response.ok) throw new Error(`capture send failed: ${response.status}`);
       const reply = parseBody(response.headers.get("content-type") ?? "", await response.text());
-      if (reply.error || !reply.result || reply.result.isError) throw new Error("capture send refused");
+      if (reply.error || !reply.result || reply.result.isError) throw new Error(`capture send refused${refusalCode(reply.result?.content?.[0]?.text)}`);
       return { paused: Boolean(reply.result?.content?.some((part) => part.text?.includes('"captured":"paused"'))) };
-    }
+    },
+    route: () => mcpCall(options, "capture_route", {})
   };
 }
 
@@ -239,7 +251,7 @@ function parseCallback(address, state) {
   return url && code && url.searchParams.get("state") === state ? { code, iss: url.searchParams.get("iss") } : null;
 }
 function listen(state) {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     let deliver = () => void 0;
     const callback = new Promise((done) => {
       deliver = done;
@@ -257,7 +269,7 @@ function listen(state) {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      resolve4({ server, port: typeof address === "object" && address ? address.port : 0, callback });
+      resolve5({ server, port: typeof address === "object" && address ? address.port : 0, callback });
     });
   });
 }
@@ -317,7 +329,7 @@ async function connect(options) {
     server.closeIdleConnections();
   }
 }
-var sleepFor = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
+var sleepFor = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
 var DEVICE_REDIRECT = "http://127.0.0.1/callback";
 async function connectDevice(options) {
   assertSafeUrl(options.url);
@@ -481,18 +493,18 @@ async function sessionSource(env, claudeArgs2) {
   const source = sourceOfArgs(args);
   return { source: source === "person" && SDK_ENTRY.test(entry) ? "maybe" : source, read: args !== null };
 }
-var run = (file, args) => new Promise((resolve4) => {
-  execFile(file, args, { timeout: LOOKUP_MS, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve4(error ? null : stdout));
+var run = (file, args) => new Promise((resolve5) => {
+  execFile(file, args, { timeout: LOOKUP_MS, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve5(error ? null : stdout));
 });
 async function linuxArgs(wanted = isClaude) {
   let pid = process.ppid;
   for (let step = 0; step < WALK && pid > 1; step += 1) {
     const cmdline = await readFile3(`/proc/${pid}/cmdline`, "utf8").catch(() => null);
-    const stat6 = await readFile3(`/proc/${pid}/stat`, "utf8").catch(() => null);
-    if (cmdline === null || stat6 === null) return null;
+    const stat7 = await readFile3(`/proc/${pid}/stat`, "utf8").catch(() => null);
+    if (cmdline === null || stat7 === null) return null;
     const args = cmdline.split("\0").filter((arg, index, all) => arg || index < all.length - 1);
     if (wanted(args)) return args;
-    pid = Number(stat6.slice(stat6.lastIndexOf(")") + 2).split(" ")[1]);
+    pid = Number(stat7.slice(stat7.lastIndexOf(")") + 2).split(" ")[1]);
   }
   return null;
 }
@@ -589,8 +601,8 @@ function cleanRemote(raw) {
 }
 
 // src/hook.ts
-import { mkdir as mkdir3, readdir as readdir3, readFile as readFile8, rm as rm6, stat as stat5 } from "node:fs/promises";
-import { join as join9 } from "node:path";
+import { mkdir as mkdir3, readdir as readdir3, readFile as readFile9, rm as rm6, stat as stat6, writeFile as writeFile2 } from "node:fs/promises";
+import { join as join10 } from "node:path";
 
 // src/capture.ts
 import { createHmac as createHmac2 } from "node:crypto";
@@ -962,6 +974,53 @@ function readsAsSettings(text) {
   const lines = realLines(plain);
   return lines.filter(configLine).join("").length / lines.join("").length >= 0.5;
 }
+var STATUS_WORDS = [
+  "done",
+  "all done",
+  "done now",
+  "finished",
+  "thanks",
+  "thank you",
+  "thanks a lot",
+  "thank you so much",
+  "many thanks",
+  "cheers",
+  "ta",
+  "ty",
+  "nice",
+  "nice one",
+  "great",
+  "perfect",
+  "cool",
+  "awesome",
+  "good",
+  "noted",
+  "got it",
+  "understood",
+  "ok thanks",
+  "okay thanks",
+  "great thanks",
+  "perfect thanks",
+  "thanks done"
+];
+var CLOSE_OUTS = [
+  "close out",
+  "close out and archive",
+  "close out this session",
+  "close out the session",
+  "close out and archive this session",
+  "close out and archive the session",
+  "close this session",
+  "close the session",
+  "archive this session",
+  "archive the session",
+  "end this session",
+  "end the session",
+  "wrap up this session",
+  "wrap up the session",
+  "close out and end this session"
+];
+var CHATTER = /* @__PURE__ */ new Set([...STATUS_WORDS, ...CLOSE_OUTS, ...CLOSE_OUTS.map((words) => `please ${words}`), ...CLOSE_OUTS.map((words) => `${words} please`)]);
 var JSON_PAIR = /(?:\\*["'][\w.-]{1,64}\\*["']\s*:\s*\S|(?<![\w"'\\.-])[\w.-]{1,64}\s*:\s*\\*["'])/g;
 var JSON_PAIRS = 3;
 function withholdJsonLine(line) {
@@ -1189,7 +1248,7 @@ var harnessOnly = (raw) => {
 function agentShaped(text) {
   return /^\s*<task-notification>[\s\S]*<\/task-notification>\s*$/.test(text) || /^\s*<(agent-message|teammate-message|cross-session-message|channel)\s[\w-]+=[\s\S]*<\/\1>\s*$/.test(text) || SESSION_BRIEF.test(text);
 }
-var SESSION_BRIEF = /^\s*Background \(from the session that started this one\):\r?\n[\s\S]*?\n\s*Task:\s*\r?\n/;
+var SESSION_BRIEF = /^\s*(?:Background \(from the session that started this one\):\r?\n[\s\S]*?\n\s*Task:\s*\r?\n|Task \(from the session that started this one\):)/;
 
 // ../domain/src/record-ids.ts
 var ID_PREFIXES = {
@@ -1506,7 +1565,11 @@ var USAGE_PER_BATCH = 20;
 var SPOOL = "spool.jsonl";
 var CLAIM = "spool.sending.";
 var LOCK3 = "spool.lock";
+var HELD = "held.jsonl";
+var HELD_LOCK = "held.lock";
+var HELD_MAX_MS = 14 * 24 * 60 * 6e4;
 var LOCK_WAIT_MS = 15;
+var heldId = () => randomUUID2().slice(0, 8);
 async function append(dir, entries) {
   const write2 = () => appendFile(join6(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
 `).join(""), { mode: 384 }).then(() => true);
@@ -1518,15 +1581,108 @@ async function recordDrop(dir, reason, count = 1) {
   if (size >= DROP_MAX_BYTES) return;
   await append(dir, [{ drop: reason, count }]);
 }
-async function spoolRow(dir, row, pauseKeys) {
+async function spoolRow(dir, row, pauseKeys, dest) {
   const size = await stat3(join6(dir, SPOOL)).then((info) => info.size, () => 0);
-  if (size >= SPOOL_MAX_BYTES) return recordDrop(dir, "spool_full");
-  await append(dir, [{ row, pauseKeys }]);
+  if (size >= SPOOL_MAX_BYTES) {
+    await recordDrop(dir, "spool_full");
+    return false;
+  }
+  await append(dir, [{ row, pauseKeys, ...dest ? { dest } : {} }]);
+  return true;
 }
-async function spoolUsage(dir, usage, pauseKeys) {
+async function spoolUsage(dir, usage, pauseKeys, dest) {
   const size = await stat3(join6(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) return recordDrop(dir, "spool_full");
-  await append(dir, [{ usage, pauseKeys }]);
+  await append(dir, [{ usage, pauseKeys, ...dest ? { dest } : {} }]);
+}
+var HELD_EXTRA = "held.extra.";
+var parseHeld = (text) => {
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry?.row?.type && typeof entry.why === "string" && typeof entry.at === "number") out.push(entry);
+    } catch {
+    }
+  }
+  return out;
+};
+async function readHeldAll(dir) {
+  const extras = (await readdir(dir).catch(() => [])).filter((name) => name.startsWith(HELD_EXTRA));
+  const texts = await Promise.all([HELD, ...extras].map((name) => readFile6(join6(dir, name), "utf8").catch(() => "")));
+  const seen = /* @__PURE__ */ new Set();
+  const entries = texts.flatMap(parseHeld).filter((entry) => entry.id ? !seen.has(entry.id) && Boolean(seen.add(entry.id)) : true);
+  return { entries, extras };
+}
+var readHeldFile = async (dir) => (await readHeldAll(dir)).entries;
+var writeHeldFile = (dir, entries) => writeAtomic(join6(dir, HELD), entries.map((entry) => `${JSON.stringify(entry)}
+`).join(""));
+async function changeHeld(dir, now, change2) {
+  let result = null;
+  const ran = await withLock(join6(dir, HELD_LOCK), now, async () => {
+    const { entries, extras } = await readHeldAll(dir);
+    const { keep, out } = await change2(entries);
+    await writeHeldFile(dir, keep);
+    await Promise.all(extras.map((name) => rm4(join6(dir, name), { force: true })));
+    result = out;
+    return true;
+  });
+  return ran ? result : null;
+}
+async function holdRow(dir, held) {
+  const entry = { ...held, id: held.id ?? heldId() };
+  const size = await stat3(join6(dir, HELD)).then((info) => info.size, () => 0);
+  if (size >= SPOOL_MAX_BYTES) return recordDrop(dir, "held_full");
+  const done = await changeHeld(dir, entry.at, async (entries) => ({ keep: [...entries, entry], out: true }));
+  if (done === null) await writeAtomic(join6(dir, `${HELD_EXTRA}${entry.id}.jsonl`), `${JSON.stringify(entry)}
+`);
+}
+async function takeHeld(dir, now, pick) {
+  if (!(await readHeldFile(dir)).length) return [];
+  return await changeHeld(dir, now, async (entries) => ({ keep: entries.filter((entry) => !pick(entry)), out: entries.filter(pick) })) ?? [];
+}
+async function heldCounts(dir) {
+  const counts = {};
+  for (const entry of await readHeldFile(dir)) counts[entry.why] = (counts[entry.why] ?? 0) + 1;
+  return counts;
+}
+var heldList = (dir) => readHeldFile(dir);
+async function placeHeld(dir, id, to, route, now) {
+  const out = await changeHeld(dir, now, async (entries) => {
+    const entry = entries.find((one2) => one2.id === id);
+    if (!entry) return { keep: entries, out: "no_such" };
+    const rest = entries.filter((one2) => one2 !== entry);
+    if (to === "drop") {
+      await recordDrop(dir, "held_dropped");
+      return { keep: rest, out: "dropped" };
+    }
+    const place = route?.places.find((one2) => one2.slug === to || one2.name.toLowerCase() === to.toLowerCase());
+    if (!route || !place || place.slug !== route.here && !place.reached) return { keep: entries, out: "not_reached" };
+    if (!await spoolRow(dir, entry.row, entry.pauseKeys, place.slug)) return { keep: entries, out: "spool_full" };
+    return { keep: rest, out: "placed" };
+  });
+  return out ?? "busy";
+}
+async function releaseHeld(dir, route, now) {
+  if (!(await readHeldFile(dir)).length) return;
+  await changeHeld(dir, now, async (entries) => {
+    const keep = [];
+    let expired = 0;
+    for (const entry of entries) {
+      if (now - entry.at > HELD_MAX_MS) {
+        expired += 1;
+        continue;
+      }
+      if (route && !entry.whole && entry.why === "reach_off" && entry.dest) {
+        const place = route.places.find((one2) => one2.slug === entry.dest);
+        if ((entry.dest === route.here || place?.reached) && await spoolRow(dir, entry.row, entry.pauseKeys, entry.dest)) continue;
+      }
+      keep.push(entry);
+    }
+    if (expired) await recordDrop(dir, "held_expired", expired);
+    return { keep, out: true };
+  });
 }
 function parse2(lines) {
   const rows = [];
@@ -1601,7 +1757,10 @@ function screenRow(row, list) {
   const label = field(row.cwd_label);
   return { ...row, text: text.text, preview: preview.text, cwd_label: label.keep ? label.text : WITHHELD };
 }
-async function flush(dir, transport2, now, ping = false) {
+var UNREACHED = /not_reached|workspace_gone|scope_here|workspace_conflict|no_such_workspace|no_workspace|workspace_ambiguous|workspace_needed/;
+async function flush(dir, transport2, now, options = {}) {
+  const opts = typeof options === "boolean" ? { ping: options } : options;
+  if (opts.route !== void 0) await releaseHeld(dir, opts.route, now).catch(() => void 0);
   const files = await claim(dir, now);
   const read4 = (await Promise.all(files.map((file) => readFile6(file, "utf8").then((text) => ({ file, text }), () => null)))).filter((claimed) => claimed !== null);
   const parsed = parse2(read4.map(({ text }) => text).join(""));
@@ -1616,39 +1775,66 @@ async function flush(dir, transport2, now, ping = false) {
     else if (await isPaused(dir, entry.pauseKeys, now)) pending.paused = (pending.paused ?? 0) + 1;
     else keep.push({ ...entry, row });
   }
-  const queue = toBatches(keep);
-  if (!queue.length && (ping || totals.length || Object.keys(pending).length)) queue.push([]);
-  let usage = totals.slice(0, USAGE_PER_BATCH);
-  const later = totals.slice(USAGE_PER_BATCH);
+  const here = opts.route?.here;
+  const ownDest = (dest) => dest === void 0 || dest === here;
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of keep) {
+    const key = ownDest(entry.dest) ? void 0 : entry.dest;
+    groups.set(key, [...groups.get(key) ?? [], entry]);
+  }
+  const heldNow = await heldCounts(dir).catch(() => ({}));
+  const ownUsage = totals.filter((entry) => ownDest(entry.dest));
+  const otherUsage = totals.filter((entry) => !ownDest(entry.dest));
+  if (!groups.has(void 0) && (opts.ping || ownUsage.length || Object.keys(pending).length || Object.keys(heldNow).length)) groups.set(void 0, []);
+  for (const entry of otherUsage) if (!groups.has(entry.dest)) groups.set(entry.dest, []);
+  const ordered = [...groups.entries()].sort(([a], [b]) => a === void 0 ? -1 : b === void 0 ? 1 : 0);
   const kept = await namesKept(dir);
   let sent = 0;
-  try {
-    while (queue.length) {
-      const batch = queue[0] ?? [];
-      const result = await transport2.send({ rows: batch.map(({ row }) => row), drops: pending, names_kept: kept, ...usage.length ? { usage: usage.map((entry) => entry.usage) } : {} });
-      queue.shift();
-      pending = {};
-      usage = [];
-      if (result.paused) {
-        await holdForServer(dir, now);
-        pending = { server_paused: batch.length + queue.flat().length };
+  let heldRows = 0;
+  const back = [];
+  for (const [dest, rows] of ordered) {
+    const queue = toBatches(rows);
+    if (!queue.length) queue.push([]);
+    const mine = dest === void 0;
+    const theirs = mine ? ownUsage : otherUsage.filter((entry) => entry.dest === dest);
+    let usage = theirs.slice(0, USAGE_PER_BATCH);
+    back.push(...theirs.slice(USAGE_PER_BATCH));
+    let first = true;
+    try {
+      while (queue.length) {
+        const batch = queue[0] ?? [];
+        const extras = mine && first ? { drops: pending, names_kept: kept, ...Object.keys(heldNow).length || opts.route !== void 0 ? { held: heldNow } : {} } : { drops: {} };
+        const result = await transport2.send({ rows: batch.map(({ row }) => row), ...extras, ...usage.length ? { usage: usage.map((entry) => entry.usage) } : {} }, dest);
+        queue.shift();
+        if (mine && first) pending = {};
+        first = false;
+        usage = [];
+        if (result.paused) {
+          if (mine) await holdForServer(dir, now);
+          back.push({ drop: "server_paused", count: batch.length + queue.flat().length });
+          queue.length = 0;
+        } else {
+          sent += batch.length;
+        }
+      }
+    } catch (error) {
+      if (!mine && error instanceof Error && UNREACHED.test(error.message)) {
+        for (const entry of queue.flat()) await holdRow(dir, { row: entry.row, pauseKeys: entry.pauseKeys, why: "reach_off", at: now, ...dest ? { dest } : {} });
         queue.length = 0;
-      } else {
-        sent += batch.length;
       }
     }
-  } catch {
+    heldRows += queue.flat().length;
+    back.push(...queue.flat(), ...usage);
   }
-  const held = queue.flat();
-  const rest = [...held, ...usage, ...later, ...Object.entries(pending).map(([drop, count]) => ({ drop, count }))];
+  const rest = [...back, ...Object.entries(pending).map(([drop, count]) => ({ drop, count }))];
   if (rest.length) await append(dir, rest);
   await Promise.all(read4.map(({ file }) => rm4(file, { force: true })));
-  return { sent, held: held.length };
+  return { sent, held: heldRows };
 }
 async function spoolStatus(dir) {
   const names = (await readdir(dir)).filter((name) => name === SPOOL || name.startsWith(CLAIM));
   const parsed = parse2((await Promise.all(names.map((name) => readFile6(join6(dir, name), "utf8").catch(() => "")))).join(""));
-  return { rows: parsed.rows.length, drops: parsed.drops };
+  return { rows: parsed.rows.length, drops: parsed.drops, held: await heldCounts(dir).catch(() => ({})) };
 }
 
 // src/usage.ts
@@ -1833,10 +2019,239 @@ async function readCodexUsage(path, session, hookModel = null) {
   };
 }
 
+// ../domain/src/capture-split.ts
+var GAP_MARKER = "[... part elsewhere ...]";
+var SPLIT_MAX_PARTS = 1e3;
+var SPLIT_MAX_PLACES = 100;
+var PLAIN = /* @__PURE__ */ new Set(["general", "home", "work", "inbox", "main", "test", "tests", "docs", "misc", "other", "apps", "site", "tools", "notes", "personal", "project", "projects", "this", "that", "with", "from", "have", "what", "when", "will", "make", "into", "then", "them", "they", "your", "also"]);
+var WORD_MIN = 4;
+var WORD_MAX = 64;
+function captureWords(raw) {
+  const out = /* @__PURE__ */ new Set();
+  for (const one2 of raw) {
+    const word = one2.trim().replace(/\\/g, "/").toLowerCase();
+    if (word.length >= WORD_MIN && word.length <= WORD_MAX && !PLAIN.has(word)) out.add(word);
+  }
+  return [...out];
+}
+var distinctive = (word) => /[-_./\d]/.test(word);
+function labelOf(unit, places) {
+  const lead = /^\s*(?:[-*+]\s+)?(?:for\s+)?([\p{L}\p{N}][\p{L}\p{N} ._-]{0,40}?)\s*(?::|\s-\s)/iu.exec(unit)?.[1]?.trim().toLowerCase();
+  if (!lead) return null;
+  const hits = places.filter((place) => place.slug.toLowerCase() === lead || place.name?.trim().toLowerCase() === lead);
+  return hits.length === 1 ? hits[0].slug : null;
+}
+var escape2 = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function signalIndex(places) {
+  const owner = /* @__PURE__ */ new Map();
+  const strong = /* @__PURE__ */ new Set();
+  for (const place of places) {
+    const mine = new Set(captureWords(place.strong ?? []));
+    for (const word of captureWords([...place.words, ...mine])) {
+      owner.set(word, owner.has(word) && owner.get(word) !== place.slug ? null : place.slug);
+      if (mine.has(word) || distinctive(word)) strong.add(word);
+    }
+  }
+  const words = [...owner.entries()].filter(([, slug]) => slug !== null).map(([word]) => word).sort((a, b) => b.length - a.length);
+  if (!words.length) return () => ({ strong: /* @__PURE__ */ new Set(), weak: /* @__PURE__ */ new Set() });
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.map(escape2).join("|")})(?![\\p{L}\\p{N}])`, "giu");
+  return (text) => {
+    const found = { strong: /* @__PURE__ */ new Set(), weak: /* @__PURE__ */ new Set() };
+    for (const match of text.replace(/\\/g, "/").toLowerCase().matchAll(pattern)) {
+      const slug = owner.get(match[0]);
+      if (slug) (strong.has(match[0]) ? found.strong : found.weak).add(slug);
+    }
+    return found;
+  };
+}
+function paragraphsOf(text) {
+  const out = [];
+  for (const block of text.split(/\r?\n[ \t]*\r?\n/)) {
+    let current = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (/^\s*(?:[-*+]|\d{1,3}[.)])\s+/.test(line) && current.length) {
+        out.push(current.join("\n"));
+        current = [];
+      }
+      current.push(line);
+    }
+    if (current.length) out.push(current.join("\n"));
+  }
+  return out.map((one2) => one2.trim()).filter(Boolean);
+}
+function sentencesOf(paragraph) {
+  return paragraph.split(/(?<=[.!?])\s+|\r?\n/).map((one2) => one2.trim()).filter(Boolean);
+}
+function splitMessage(text, session, places) {
+  const words = signalIndex(places);
+  const signals = (unit) => {
+    const label = labelOf(unit, places);
+    const read4 = words(unit);
+    const found = /* @__PURE__ */ new Set([...label ? [label] : [], ...read4.strong, ...read4.weak]);
+    const only = found.size === 1 ? [...found][0] : null;
+    return { found, weak: only !== null && only !== label && !read4.strong.has(only) };
+  };
+  const parts = [];
+  let before = session;
+  const push = (unit, dest, held, quiet2 = false) => {
+    parts.push({ index: parts.length + 1, text: unit, dest, ...dest === null && held ? { held } : {}, ...quiet2 ? { quiet: quiet2 } : {} });
+    before = dest;
+  };
+  const placed = (unit, slug, weak) => {
+    if (weak && slug !== session) push(unit, null, "unsure");
+    else push(unit, slug);
+  };
+  const quiet = (unit) => {
+    if (before === session) push(unit, session, void 0, true);
+    else push(unit, null, "after_elsewhere");
+  };
+  for (const paragraph of paragraphsOf(text)) {
+    const { found, weak } = signals(paragraph);
+    if (found.size === 1) placed(paragraph, [...found][0], weak);
+    else if (found.size === 0) quiet(paragraph);
+    else {
+      for (const sentence of sentencesOf(paragraph)) {
+        const own = signals(sentence);
+        if (own.found.size === 1) placed(sentence, [...own.found][0], own.weak);
+        else if (own.found.size > 1) push(sentence, null, "mixed");
+        else quiet(sentence);
+      }
+    }
+  }
+  if (parts.every((part) => part.dest === session)) return { split: false };
+  for (let at = parts.length - 2; at >= 0; at--) {
+    const part = parts[at];
+    const next = parts[at + 1];
+    if (part.quiet && next.dest !== session) parts[at] = { index: part.index, text: part.text, dest: null, held: "after_elsewhere" };
+  }
+  return { split: true, parts: parts.map(({ quiet: _quiet, ...part }) => part) };
+}
+function rowText(parts, dest) {
+  const out = [];
+  let last = 0;
+  for (const part of parts) {
+    if (part.dest !== dest) continue;
+    if (out.length && part.index !== last + 1) out.push(GAP_MARKER);
+    out.push(part.text);
+    last = part.index;
+  }
+  return out.join("\n\n");
+}
+var REVERSAL = new RegExp(
+  [
+    "\\b\\w+n't\\b",
+    // Negative contractions written without the apostrophe, as filing's TURNS_IT reads them
+    "\\b(?:do|does|did|is|are|was|were|has|have|had|ca|wo|should|would|could|must|need|might|ai|dare)nt\\b",
+    "\\b(?:not|never|no|nope|nein|nicht|cannot|do\\s+not|stop|wrong|hate|bad|instead|rather\\s+than|avoid|reject|example|examples|unless|except|wait|hold\\s+off|scratch|forget|ignore|cancel|later|skip|pause|if|hypothetically|for\\s+instance|said|wrote)\\b",
+    // The cut check's list as of lane/cut-check a9407bd2 (ITM-7804), in full
+    "\\b(?:actually|never\\s*mind|nvm|scrap|scratch\\s+that|undo|take\\s+(?:that|it)\\s+back|ignore\\s+(?:that|this|it)|drop\\s+(?:that|it)|disregard|on\\s+second\\s+thoughts?|second\\s+thoughts|changed\\s+my\\s+mind|not\\s+yet|hold\\s+on|defer|postpone|put\\s+off|someday|eventually|tomorrow|next\\s+(?:week|month|sprint|year)|only|after|once|kidding|joking|provided|assuming|until|unless|however|though|although|maybe|perhaps|not\\s+sure|don.?t\\s+bother|no\\s+need|when|before|first|for\\s+now|rejected|parked|out\\s+of\\s+scope|done)\\b",
+    "\\be\\.g\\.",
+    "\\bi\\.e\\."
+  ].join("|"),
+  "i"
+);
+var straight = (text) => text.replace(/[‘’‛′ʼ＇`]/g, "'");
+var LEAD_IN = new RegExp(`(?::|\\.\\.\\.|${String.fromCharCode(8230)})\\s*$`);
+function reversalIn(text) {
+  const clean = straight(text).trim();
+  return Boolean(clean) && (REVERSAL.test(clean) || /\?\s*$/.test(clean) || clean.split(/\r\n|[\r\n\p{Zl}\p{Zp}\x85]/u).some((line) => LEAD_IN.test(line.trim())));
+}
+function restReverses(parts, dest) {
+  return parts.some((part) => part.dest !== dest && sentencesOf(part.text).some(reversalIn));
+}
+
+// src/route.ts
+import { readFile as readFile7, realpath, stat as stat5 } from "node:fs/promises";
+import { dirname, join as join8, resolve } from "node:path";
+var ROUTE_FILE = "route.json";
+var ROUTE_FRESH_MS = 2 * 6e4;
+var ROUTE_STALE_MS = 60 * 6e4;
+var isRoute = (value) => {
+  const route = value;
+  return typeof route?.here === "string" && Array.isArray(route.places) && Array.isArray(route.folders);
+};
+function parseRoute(text, now) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!isRoute(parsed)) return null;
+    const strings = (list) => Array.isArray(list) ? list.filter((one2) => typeof one2 === "string") : [];
+    const places = parsed.places.filter((one2) => typeof one2?.slug === "string").map((one2) => ({ slug: one2.slug, name: String(one2.name ?? one2.slug), reached: one2.reached === true, words: strings(one2.words), strong: strings(one2.strong), remotes: strings(one2.remotes) }));
+    const folders = parsed.folders.filter((one2) => typeof one2?.folder === "string" && (typeof one2?.workspace === "string" || one2?.workspace === null));
+    return { here: parsed.here, places, folders, at: now };
+  } catch {
+    return null;
+  }
+}
+async function readRoute(dir) {
+  try {
+    const parsed = JSON.parse(await readFile7(join8(dir, ROUTE_FILE), "utf8"));
+    return isRoute(parsed) && typeof parsed.at === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+var writeRoute = (dir, route) => writeAtomic(join8(dir, ROUTE_FILE), JSON.stringify(route));
+async function usableRoute(dir, now) {
+  const route = await readRoute(dir);
+  return route && now - route.at <= ROUTE_STALE_MS && route.at <= now + 6e4 ? route : null;
+}
+function cleanFolder(path, platform = process.platform) {
+  const clean = path.replace(/^[\\/]{2}[?.][\\/](?:UNC[\\/])?/i, (lead) => /UNC/i.test(lead) ? "//" : "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^(?:[a-z]:\/|\/\/)/i.test(clean) || /^[a-z]:$/i.test(clean) || platform === "darwin" ? clean.toLowerCase() : clean;
+}
+var under = (folder, rule2) => folder === rule2 || folder.startsWith(`${rule2}/`);
+var REMOTE_UNKNOWN = "\0unknown";
+async function hasOrigin(cwd) {
+  let at = resolve(cwd);
+  for (let depth = 0; depth < 40; depth++) {
+    const dotgit = join8(at, ".git");
+    const info = await stat5(dotgit).catch(() => null);
+    if (info) {
+      let gitdir = dotgit;
+      if (info.isFile()) {
+        const pointed = /^gitdir:\s*(.+)\s*$/m.exec(await readFile7(dotgit, "utf8").catch(() => ""))?.[1];
+        if (!pointed) return false;
+        gitdir = resolve(at, pointed.trim());
+        const common = (await readFile7(join8(gitdir, "commondir"), "utf8").catch(() => "")).trim();
+        if (common) gitdir = resolve(gitdir, common);
+      }
+      return /^\s*\[remote\s+"origin"\]/m.test(await readFile7(join8(gitdir, "config"), "utf8").catch(() => ""));
+    }
+    const up = dirname(at);
+    if (up === at) return false;
+    at = up;
+  }
+  return false;
+}
+async function folderKeys(cwd) {
+  const real = await realpath(cwd).catch(() => cwd);
+  return real === cwd ? cwd : `${cwd}\0${real}`;
+}
+function destinationFor(route, cwd, remote, normalise) {
+  if (!route) return { held: "no_route" };
+  const folders = [...new Set(cwd.split("\0").filter(Boolean).map((one2) => cleanFolder(one2)))];
+  const longest = (folder) => route.folders.filter((one2) => under(folder, cleanFolder(one2.folder))).sort((a, b) => b.folder.length - a.folder.length)[0];
+  const rules = folders.map(longest).filter((one2) => one2 !== void 0);
+  if (new Set(rules.map((one2) => one2.workspace)).size > 1) return { held: "repo_in_several" };
+  const rule2 = rules[0];
+  if (rule2 && rule2.workspace === null) return { held: "reach_off" };
+  let dest = rule2?.workspace ?? null;
+  if (!dest && remote === REMOTE_UNKNOWN) return { held: "no_route" };
+  if (!dest && remote) {
+    const holders = route.places.filter((place2) => place2.remotes.some((one2) => normalise(one2) === remote));
+    if (holders.length > 1) return { held: "repo_in_several" };
+    dest = holders[0]?.slug ?? null;
+  }
+  dest ??= route.here;
+  const place = route.places.find((one2) => one2.slug === dest);
+  if (dest !== route.here && !place?.reached) return { held: "reach_off" };
+  return { dest };
+}
+
 // src/instructions-cache.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir2, readFile as readFile7, rm as rm5 } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { mkdir as mkdir2, readFile as readFile8, rm as rm5 } from "node:fs/promises";
+import { join as join9 } from "node:path";
 var HOOK_ROOM = 9900;
 var SESSION_ROOM = 500;
 var PATH_ROOM = 260;
@@ -1867,7 +2282,7 @@ var folderKey2 = (cwd, owner) => {
   return createHash2("sha256").update(`${owner}
 ${path}`).digest("hex");
 };
-var fileFor = (dataDir2, cwd, owner) => join8(dataDir2, "instructions", `${folderKey2(cwd, owner)}.json`);
+var fileFor = (dataDir2, cwd, owner) => join9(dataDir2, "instructions", `${folderKey2(cwd, owner)}.json`);
 function replyText(response) {
   if (typeof response === "string") return response;
   const list = Array.isArray(response) ? response : typeof response === "object" && response !== null && Array.isArray(response.content) ? response.content : null;
@@ -1887,7 +2302,8 @@ function readServed(text) {
   const block = BLOCK.exec(text)?.[1] ?? null;
   return { key, block: block && !POINTER.test(block) ? block : null, started: !("error" in body) && "resumed" in body };
 }
-async function noteServed(dataDir2, cwd, response, now) {
+async function noteServed(dataDir2, cwd, response, now, dest) {
+  if (dest === null) return;
   const text = replyText(response);
   const served = text ? readServed(text) : null;
   if (!served) return;
@@ -1899,15 +2315,19 @@ async function noteServed(dataDir2, cwd, response, now) {
     return;
   }
   if (!served.block) return;
-  await mkdir2(join8(dataDir2, "instructions"), { recursive: true, mode: 448 });
-  await writeAtomic(file, JSON.stringify({ key: served.key, block: served.block, at: now, owner }));
+  await mkdir2(join9(dataDir2, "instructions"), { recursive: true, mode: 448 });
+  await writeAtomic(file, JSON.stringify({ key: served.key, block: served.block, at: now, owner, ...dest ? { dest } : {} }));
 }
-async function cachedFor(dataDir2, cwd) {
-  if (!cwd) return null;
+async function cachedFor(dataDir2, cwd, dest) {
+  if (!cwd || dest === null) return null;
+  const found = await cachedRaw(dataDir2, cwd);
+  return found && (dest === void 0 || found.dest === dest) ? found : null;
+}
+async function cachedRaw(dataDir2, cwd) {
   const owner = await signedInAs(dataDir2);
   if (!owner) return null;
   try {
-    const raw = JSON.parse(await readFile7(fileFor(dataDir2, cwd, owner), "utf8"));
+    const raw = JSON.parse(await readFile8(fileFor(dataDir2, cwd, owner), "utf8"));
     return raw.owner === owner && typeof raw.key === "string" && KEY2.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
   } catch {
     return null;
@@ -1955,6 +2375,17 @@ var injectedKey = (cached) => cached && fits(cached.block) ? cached.key : null;
 
 // src/hook.ts
 var realSource = () => sessionSource(process.env, claudeArgs);
+var NO_REPLY = "none";
+var replyFile = (dir, session, promptId) => join10(dir, "sessions", `${createHash3("sha256").update(session).digest("hex").slice(0, 32)}.${createHash3("sha256").update(promptId).digest("hex").slice(0, 24)}.reply`);
+async function setReply(dir, session, promptId, dest) {
+  const file = replyFile(dir, session, promptId);
+  if (dest === null) return writeAtomic(file, NO_REPLY);
+  await writeFile2(file, dest, { flag: "wx", mode: 384 }).catch(() => void 0);
+}
+async function replyOf(dir, session, promptId) {
+  const text = await readFile9(replyFile(dir, session, promptId), "utf8").catch(() => void 0);
+  return text === void 0 ? void 0 : text === NO_REPLY ? null : text;
+}
 var SESSION_MAX_AGE_MS = 30 * 24 * 60 * 6e4;
 var NEVER_SEND_COMMAND = /^\s*\/(?:commonrig:)?(?:never-send|names)\b|helper\.mjs"?\s+(?:never-send|names)\b/i;
 var PAUSE_COMMAND = /^\s*\/commonrig:(pause|resume)\b([^\n]*)\s*$/;
@@ -1967,38 +2398,44 @@ var shaped = (value, shape) => {
   return text && shape.test(text) ? text : null;
 };
 async function installKey(dir) {
-  await mkdir3(join9(dir, "sessions"), { recursive: true, mode: 448 });
-  const file = join9(dir, "install.key");
-  const existing = await readFile8(file, "utf8").catch(() => "");
+  await mkdir3(join10(dir, "sessions"), { recursive: true, mode: 448 });
+  const file = join10(dir, "install.key");
+  const existing = await readFile9(file, "utf8").catch(() => "");
   if (INSTALL_KEY.test(existing)) return existing;
   await writeAtomic(file, randomBytes2(32).toString("hex"));
-  return readFile8(file, "utf8");
+  return readFile9(file, "utf8");
 }
-var git = (cwd, args) => new Promise((resolve4) => {
-  execFile3("git", ["-C", cwd, ...args], { timeout: 1500 }, (error, stdout) => resolve4(error ? null : stdout.trim() || null));
+var git = (cwd, args) => new Promise((resolve5) => {
+  execFile3("git", ["-C", cwd, ...args], { timeout: 1500 }, (error, stdout) => resolve5(error ? null : stdout.trim() || null));
 });
 var gitRemote = (cwd) => git(cwd, ["remote", "get-url", "origin"]);
 var gitRoot = (cwd) => git(cwd, ["rev-parse", "--show-toplevel"]);
 function normaliseRemote2(url) {
   return url.replace(/^[a-z+]+:\/\//i, "").replace(/^[^/@]*@/, "").replace(/:\d+(?=\/)/, "").replace(/:(?=[^/\d])/, "/").replace(/\.git\/?$/, "").replace(/\/$/, "").toLowerCase();
 }
-var sessionFile = (dir, session) => join9(dir, "sessions", `${createHash3("sha256").update(session).digest("hex").slice(0, 32)}.json`);
+var sessionFile = (dir, session) => join10(dir, "sessions", `${createHash3("sha256").update(session).digest("hex").slice(0, 32)}.json`);
 async function readSession(dir, session) {
-  const parsed = await readFile8(sessionFile(dir, session), "utf8").then((text) => JSON.parse(text), () => null);
+  const parsed = await readFile9(sessionFile(dir, session), "utf8").then((text) => JSON.parse(text), () => null);
   return typeof parsed === "object" && parsed ? parsed : {};
 }
 var writeSession = (dir, session, state) => writeAtomic(sessionFile(dir, session), JSON.stringify(state));
+async function sessionDest(dir, session, now) {
+  if (!SESSION_ID.test(session)) return null;
+  const state = await readSession(dir, session).catch(() => ({}));
+  const route = await usableRoute(dir, now).catch(() => null);
+  return state.dest && route && state.dest !== route.here ? state.dest : null;
+}
 var PRUNE_EVERY_MS = 24 * 60 * 6e4;
 var PRUNE_MARK = "sessions.pruned";
 async function pruneSessions(dir, now) {
-  const mark = join9(dir, PRUNE_MARK);
-  const last = await readFile8(mark, "utf8").then((text) => Number(text), () => 0);
+  const mark = join10(dir, PRUNE_MARK);
+  const last = await readFile9(mark, "utf8").then((text) => Number(text), () => 0);
   if (Number.isFinite(last) && last <= now && now - last < PRUNE_EVERY_MS) return;
   await writeAtomic(mark, String(now));
-  const folder = join9(dir, "sessions");
+  const folder = join10(dir, "sessions");
   for (const name of await readdir3(folder)) {
-    const file = join9(folder, name);
-    const modified = await stat5(file).then((info) => info.mtimeMs, () => now);
+    const file = join10(folder, name);
+    const modified = await stat6(file).then((info) => info.mtimeMs, () => now);
     if (now - modified > SESSION_MAX_AGE_MS) await rm6(file, { force: true }).catch(() => void 0);
   }
 }
@@ -2027,19 +2464,132 @@ async function repoKeys(cwd, key, remote = gitRemote, root = gitRoot) {
   const [url, top] = cwd ? await Promise.all([remote(cwd), root(cwd)]) : [null, null];
   const repoHash = url ? createHash3("sha256").update(normaliseRemote2(url)).digest("hex") : null;
   const hashed = repoHash ? [repoHash] : [];
-  return { repoHash, pin: [...hashed, pathKey(top ?? cwd, key)], candidates: [...hashed, ...ancestors(cwd).map((path) => pathKey(path, key))], dirs: repoDirs(repoHash, top, cwd) };
+  return { repoHash, pin: [...hashed, pathKey(top ?? cwd, key)], candidates: [...hashed, ...ancestors(cwd).map((path) => pathKey(path, key))], dirs: repoDirs(repoHash, top, cwd), remote: url ? normaliseRemote2(url) : null };
 }
-var labelOf = (folder, list) => {
+var ROUTE_WAIT_MS = 3e3;
+async function currentRoute(deps) {
+  const now = deps.now();
+  const cached = await readRoute(deps.dataDir);
+  if (deps.transport?.route && (!cached || now - cached.at > ROUTE_FRESH_MS || cached.at > now)) {
+    const asked = deps.transport.route();
+    const text = await Promise.race([asked, new Promise((resolve5) => setTimeout(() => resolve5(null), ROUTE_WAIT_MS).unref())]).catch(() => null);
+    const fresh = text ? parseRoute(text, now) : null;
+    if (fresh) {
+      await writeRoute(deps.dataDir, fresh).catch(() => void 0);
+      return fresh;
+    }
+  }
+  return cached && now - cached.at <= ROUTE_STALE_MS && cached.at <= now + 6e4 ? cached : null;
+}
+var sendable = (route, dest) => dest === route.here || Boolean(route.places.find((place) => place.slug === dest)?.reached);
+var partId = (id, index) => {
+  const plain = `${id}.${index}`;
+  return plain.length <= 128 ? plain : `${createHash3("sha256").update(id).digest("hex").slice(0, 40)}.${index}`;
+};
+var away = (context) => ({ ...context, cwd_label: null, repo_hash: null, repo_dirs: void 0 });
+async function fileMessage(dataDir2, raw, screenedText, context, source, key, where2, deps, how = {}) {
+  if (!deps.routing) {
+    await spoolPrompt(dataDir2, raw, screenedText, context, source, key, where2.pauseKeys, how);
+    return { dest: void 0, split: false };
+  }
+  const route = await currentRoute(deps);
+  const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
+  const at = how.heldAt ?? deps.now();
+  const named = how.privateName === true || await namesPrivate(dataDir2, raw);
+  const rowOf = async (text, ctx) => {
+    const row = await promptRowOf(dataDir2, text, text, ctx, source, key, how);
+    return named ? { ...row, private_name: true } : row;
+  };
+  const spooled = async (row, dest) => {
+    if (!await spoolRow(dataDir2, row, where2.pauseKeys, dest) && how.must) throw new Error("spool_full");
+  };
+  const holdWhole = async (why, dest) => {
+    const row = await promptRowOf(dataDir2, raw, screenedText, context, source, key, how);
+    await holdRow(dataDir2, { row: named ? { ...row, private_name: true } : row, pauseKeys: where2.pauseKeys, why, at, whole: true, ...dest ? { dest } : {}, where: where2.local });
+    return { held: why };
+  };
+  if (!("dest" in decided) || !route) {
+    const why = "held" in decided ? decided.held : "no_route";
+    return holdWhole(why, why === "reach_off" && route ? reachOffDest(route, where2) : void 0);
+  }
+  const session = decided.dest;
+  const split = splitMessage(screenedText, session, route.places.map((place) => ({ slug: place.slug, name: place.name, words: place.words, strong: place.strong })));
+  if (!split.split) {
+    const row = await promptRowOf(dataDir2, raw, screenedText, context, source, key, how);
+    await spooled(named ? { ...row, private_name: true } : row, session);
+    return { dest: session, split: false };
+  }
+  const { parts } = split;
+  const dests = [.../* @__PURE__ */ new Set([session, ...parts.map((part) => part.dest).filter((dest) => dest !== null)])];
+  if (parts.length > SPLIT_MAX_PARTS || dests.length > SPLIT_MAX_PLACES) return holdWhole("mixed");
+  const heldParts = parts.filter((part) => part.dest === null);
+  const partRow = rowOf;
+  const mark = (dest) => ({
+    of: context.client_prompt_id,
+    parts: parts.length,
+    here: parts.filter((part) => part.dest === dest).map((part) => part.index),
+    elsewhere: dests.filter((other) => other !== dest && parts.some((part) => part.dest === other)).map((other) => ({ workspace: other, parts: parts.filter((part) => part.dest === other).map((part) => part.index) })),
+    held: heldParts.length,
+    rest_reverses: restReverses(parts, dest)
+  });
+  for (const dest of dests) {
+    const mine = parts.filter((part) => part.dest === dest);
+    const text = rowText(parts, dest) || GAP_MARKER;
+    const ctx = dest === session ? context : away(context);
+    const row = { ...await partRow(text, { ...ctx, client_prompt_id: dest === session ? context.client_prompt_id : partId(context.client_prompt_id, mine[0]?.index ?? 1) }), split: mark(dest) };
+    if (sendable(route, dest)) await spooled(row, dest);
+    else await holdRow(dataDir2, { row, pauseKeys: where2.pauseKeys, why: "reach_off", at, dest });
+  }
+  for (const part of heldParts) {
+    const alone = parts.map((one2) => one2.index === part.index ? { ...one2, dest: "\0held" } : one2);
+    const row = { ...await partRow(part.text, { ...away(context), client_prompt_id: partId(context.client_prompt_id, part.index) }), split: { ...mark("\0held"), here: [part.index], rest_reverses: restReverses(alone, "\0held") } };
+    await holdRow(dataDir2, { row, pauseKeys: where2.pauseKeys, why: part.held ?? "mixed", at });
+  }
+  return { dest: session, split: true };
+}
+function reachOffDest(route, where2) {
+  const open = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
+  const decided = destinationFor(open, where2.local.cwd, where2.local.remote, normaliseRemote2);
+  return "dest" in decided ? decided.dest : void 0;
+}
+async function refileHeld(deps, key) {
+  const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
+  if (!route) return;
+  const ready = (entry) => {
+    if (!entry.whole || !entry.where || entry.why === "mixed") return false;
+    return "dest" in destinationFor(route, entry.where.cwd, entry.where.remote, normaliseRemote2);
+  };
+  for (const entry of await takeHeld(deps.dataDir, deps.now(), ready)) {
+    const { row } = entry;
+    const restore = () => holdRow(deps.dataDir, entry);
+    try {
+      const context = { client_prompt_id: row.client_prompt_id, client_session: row.client_session, repo_hash: row.repo_hash, ...row.repo_dirs ? { repo_dirs: row.repo_dirs } : {}, cwd_label: row.cwd_label, model: row.model, at: row.at };
+      const where2 = { pauseKeys: entry.pauseKeys, local: entry.where ?? { cwd: "", remote: null }, context };
+      const how = { ...row.entrypoint ? { entrypoint: row.entrypoint } : {}, ...row.inbound ? { inbound: true } : {}, ...row.private_name ? { privateName: true } : {}, heldAt: entry.at, must: true };
+      const source = row.said_by ?? "person";
+      if (row.text === null) {
+        const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
+        if (!("dest" in decided) || !await spoolRow(deps.dataDir, row, entry.pauseKeys, decided.dest)) await restore();
+        continue;
+      }
+      await fileMessage(deps.dataDir, row.text, row.text, context, source, key, where2, deps, how);
+    } catch {
+      await restore();
+    }
+  }
+}
+var labelOf2 = (folder, list) => {
   if (!folder) return null;
   const screened = screen(folder, list);
   return screened.keep ? screened.text : WITHHELD;
 };
 async function where(input, session, state, key, deps, list) {
   const cwd = str2(input.cwd) ?? "";
-  const { repoHash, candidates, dirs } = await repoKeys(cwd, key, deps.remote, deps.root);
-  const folder = labelOf(cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? null, list);
+  const { repoHash, candidates, dirs, remote } = await repoKeys(cwd, key, deps.remote, deps.root);
+  const folder = labelOf2(cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? null, list);
   return {
     pauseKeys: candidates,
+    local: await localOf(cwd, remote ?? null),
     context: {
       client_session: session,
       repo_hash: repoHash,
@@ -2073,13 +2623,22 @@ ${prompt}`).digest("hex").slice(0, 32);
   const list = await readNeverSend(dataDir2);
   const screened = screen(prompt, list);
   if (!screened.keep || NEVER_SEND_COMMAND.test(prompt)) return skip("never_send");
-  const { context, pauseKeys } = await where(input, session, state, key, deps, list);
-  if (await isPaused(dataDir2, pauseKeys, deps.now())) return skip("paused");
+  const place = await where(input, session, state, key, deps, list);
+  if (await isPaused(dataDir2, place.pauseKeys, deps.now())) return skip("paused");
   const looked = state.source ? null : deps.source ? await deps.source() : { source: "person", read: true };
   const source = state.source ?? looked?.source ?? "person";
-  const now = looked ? await readSession(dataDir2, session) : state;
-  await writeSession(dataDir2, session, { ...now, promptId, skipped: void 0, source: looked && !looked.read ? void 0 : source });
-  await spoolPrompt(dataDir2, prompt, screened.text, { ...context, client_prompt_id: promptId }, source, key, pauseKeys, { entrypoint: entrypointOf(deps.env ?? process.env, source), inbound: inboundOf(input) });
+  const filed = await fileMessage(dataDir2, prompt, screened.text, { ...place.context, client_prompt_id: promptId }, source, key, place, deps, { entrypoint: entrypointOf(deps.env ?? process.env, source), inbound: inboundOf(input) });
+  const now = looked || deps.routing ? await readSession(dataDir2, session) : state;
+  const replyTo = "held" in filed || filed.split ? null : filed.dest ?? null;
+  if (deps.routing) await setReply(dataDir2, session, promptId, replyTo);
+  const routed = "held" in filed ? { skipped: promptId, dest: void 0 } : { skipped: void 0, dest: filed.dest };
+  await writeSession(dataDir2, session, { ...now, promptId, ...routed, source: looked && !looked.read ? void 0 : source });
+}
+async function promptRowOf(dataDir2, raw, screenedText, context, source, key, how = {}) {
+  const said2 = promptRow(screenedText, context, key);
+  const named = { ...said2, ...how.entrypoint ? { entrypoint: how.entrypoint } : {}, ...how.inbound ? { inbound: true } : {} };
+  const row = source === "person" ? named : { ...named, said_by: source };
+  return await namesPrivate(dataDir2, raw) ? { ...row, private_name: true } : row;
 }
 function inboundOf(input) {
   const { origin } = input;
@@ -2089,22 +2648,19 @@ function inboundOf(input) {
   return typeof kind !== "string" || kind !== "human";
 }
 async function spoolPrompt(dataDir2, raw, screenedText, context, source, key, pauseKeys, how = {}) {
-  const said2 = promptRow(screenedText, context, key);
-  const named = { ...said2, ...how.entrypoint ? { entrypoint: how.entrypoint } : {}, ...how.inbound ? { inbound: true } : {} };
-  const row = source === "person" ? named : { ...named, said_by: source };
-  await spoolRow(dataDir2, await namesPrivate(dataDir2, raw) ? { ...row, private_name: true } : row, pauseKeys);
+  await spoolRow(dataDir2, await promptRowOf(dataDir2, raw, screenedText, context, source, key, how), pauseKeys);
 }
 async function keepMidTurn(message, input, session, state, key, deps) {
   const { dataDir: dataDir2 } = deps;
   const reason = dropReason(message.text, void 0, state.crons ?? [], key) ?? (PAUSE_COMMAND.test(message.text) ? "harness" : null);
-  if (reason) return recordDrop(dataDir2, reason);
+  if (reason) return recordDrop(dataDir2, reason).then(() => null);
   const list = await readNeverSend(dataDir2);
   const screened = screen(message.text, list);
-  if (!screened.keep || NEVER_SEND_COMMAND.test(message.text)) return recordDrop(dataDir2, "never_send");
-  const { context, pauseKeys } = await where(input, session, state, key, deps, list);
-  if (await isPaused(dataDir2, pauseKeys, deps.now())) return recordDrop(dataDir2, "paused");
+  if (!screened.keep || NEVER_SEND_COMMAND.test(message.text)) return recordDrop(dataDir2, "never_send").then(() => null);
+  const place = await where(input, session, state, key, deps, list);
+  if (await isPaused(dataDir2, place.pauseKeys, deps.now())) return recordDrop(dataDir2, "paused").then(() => null);
   const source = state.source ?? "person";
-  await spoolPrompt(dataDir2, message.text, screened.text, { ...context, client_prompt_id: message.id, at: message.at ?? context.at }, source, key, pauseKeys, { entrypoint: entrypointOf(deps.env ?? process.env, source) });
+  return fileMessage(dataDir2, message.text, screened.text, { ...place.context, client_prompt_id: message.id, at: message.at ?? place.context.at }, source, key, place, deps, { entrypoint: entrypointOf(deps.env ?? process.env, source) });
 }
 async function keepMidTurns(input, session, key, deps) {
   const path = str2(input.transcript_path);
@@ -2112,9 +2668,15 @@ async function keepMidTurns(input, session, key, deps) {
   const state = await readSession(deps.dataDir, session);
   const from = state.midTurn ?? 0;
   const { messages, next } = await readMidTurn(path, from);
-  for (const message of messages) await keepMidTurn(message, input, session, state, key, deps);
+  const filed = [];
+  for (const message of messages) filed.push(await keepMidTurn(message, input, session, state, key, deps));
   if (next === from) return;
   const now = await readSession(deps.dataDir, session);
+  const turn = shaped(input.prompt_id, SESSION_ID) ?? state.promptId;
+  if (deps.routing && turn) {
+    const ownDest = await replyOf(deps.dataDir, session, turn);
+    if (filed.some((one2) => one2 !== null && ("held" in one2 || one2.split || one2.dest !== ownDest))) await setReply(deps.dataDir, session, turn, null);
+  }
   await writeSession(deps.dataDir, session, { ...now, midTurn: next });
 }
 async function spoolTotals(input, session, state, key, deps) {
@@ -2122,7 +2684,8 @@ async function spoolTotals(input, session, state, key, deps) {
   if (!totals) return;
   const { pauseKeys } = await where(input, session, state, key, deps, await readNeverSend(deps.dataDir));
   if (await isPaused(deps.dataDir, pauseKeys, deps.now())) return;
-  await spoolUsage(deps.dataDir, totals, pauseKeys);
+  if (deps.routing && !state.dest) return recordDrop(deps.dataDir, "usage_held");
+  await spoolUsage(deps.dataDir, totals, pauseKeys, state.dest);
 }
 async function onStop(input, session, key, deps) {
   const { dataDir: dataDir2 } = deps;
@@ -2144,12 +2707,14 @@ async function onStop(input, session, key, deps) {
   if (state.skipped && (inputId === state.skipped || !inputId)) return recordDrop(dataDir2, "reply_of_dropped");
   const promptId = inputId ?? state.promptId;
   if (!promptId) return recordDrop(dataDir2, "no_prompt");
+  const replyTo = deps.routing ? await replyOf(dataDir2, session, promptId) : void 0;
+  if (deps.routing && !replyTo) return recordDrop(dataDir2, replyTo === null ? "reply_of_split" : "reply_of_dropped");
   const list = await readNeverSend(dataDir2);
   const screened = screen(reply, list);
   if (!screened.keep) return recordDrop(dataDir2, "never_send");
   const { context, pauseKeys } = await where(input, session, state, key, deps, list);
   if (await isPaused(dataDir2, pauseKeys, deps.now())) return recordDrop(dataDir2, "paused");
-  await spoolRow(dataDir2, replyRow(screened.text, { ...context, client_prompt_id: promptId }, key), pauseKeys);
+  await spoolRow(dataDir2, replyRow(screened.text, { ...context, client_prompt_id: promptId }, key), pauseKeys, replyTo ?? void 0);
 }
 function sessionStartFallback(input) {
   const session = str2(input.session_id);
@@ -2169,14 +2734,34 @@ ${instructions}` : ""}`
 }
 var START_TOOL = /^mcp__[\w-]*commonrig[\w-]*__start$/;
 var AGENT_ID = /^[\w.-]{1,64}$/;
-function startInput(input, session, held = null, place = {}) {
+function startInput(input, session, held = null, place = {}, routed = {}) {
   const tool = input.tool_input;
   if (!START_TOOL.test(str2(input.tool_name) ?? "") || !tool || typeof tool !== "object" || Array.isArray(tool)) return null;
   const agent = str2(input.agent_id);
-  const updatedInput = { ...tool, ...place, client_session: session, ...agent && AGENT_ID.test(agent) ? { subagent: agent } : {}, ...held && !agent ? { instructions_cached: held } : {} };
+  const given = tool;
+  const steer = { ...routed.in_workspace && !str2(given.in_workspace) ? { in_workspace: routed.in_workspace } : {}, ...routed.prompt !== void 0 && typeof given.prompt === "string" ? { prompt: routed.prompt } : {} };
+  const updatedInput = { ...given, ...place, ...steer, client_session: session, ...agent && AGENT_ID.test(agent) ? { subagent: agent } : {}, ...held && !agent ? { instructions_cached: held } : {} };
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } });
 }
 var ABSOLUTE = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
+async function startRouted(dataDir2, given, cwd, remote, now) {
+  const route = await usableRoute(dataDir2, now).catch(() => null);
+  const prompt = typeof given.prompt === "string" ? given.prompt : null;
+  const marker = prompt !== null && prompt !== GAP_MARKER ? { prompt: GAP_MARKER } : {};
+  if (!route) return marker;
+  const open = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
+  const decided = destinationFor(open, cwd, remote, normaliseRemote2);
+  if (!("dest" in decided)) return marker;
+  const folder = decided.dest;
+  const named = str2(given.in_workspace)?.trim().toLowerCase() ?? null;
+  const target = named === null ? folder : route.places.find((place) => place.slug.toLowerCase() === named || place.name.toLowerCase() === named)?.slug ?? (named === "home" ? route.here : null);
+  const steer = named === null ? { in_workspace: folder } : {};
+  if (prompt === null) return steer;
+  if (target === null) return { ...steer, ...marker };
+  const split = splitMessage(prompt, folder, route.places.map((place) => ({ slug: place.slug, name: place.name, words: place.words, strong: place.strong })));
+  const words = split.split ? rowText(split.parts, target) || GAP_MARKER : target === folder ? prompt : GAP_MARKER;
+  return { ...steer, ...words === prompt ? {} : { prompt: words } };
+}
 async function startPlace(input, deps) {
   const tool = input.tool_input;
   const cwd = str2(input.cwd);
@@ -2202,38 +2787,76 @@ async function startPlace(input, deps) {
   if (repo && await namesPrivate(deps.dataDir, repo) || folder && await namesPrivate(deps.dataDir, folder)) return {};
   return { ...repo ? { repo } : {}, ...folder ? { folder } : {} };
 }
+async function routedInTime(input, deps) {
+  const tool = input.tool_input ?? {};
+  const cwd = str2(input.cwd) ?? "";
+  const remote = await Promise.race([
+    (deps.remote ?? gitRemote)(cwd).then((url) => url ? normaliseRemote2(url) : null).catch(() => null),
+    new Promise((resolve5) => setTimeout(() => resolve5(null), PLACE_WAIT_MS).unref())
+  ]);
+  const local = await localOf(cwd, remote);
+  return startRouted(deps.dataDir, tool, local.cwd, local.remote, deps.now()).catch(() => ({ prompt: GAP_MARKER }));
+}
+async function localOf(cwd, remote) {
+  if (!cwd) return { cwd, remote };
+  return { cwd: await folderKeys(cwd), remote: remote ?? (await hasOrigin(cwd).catch(() => false) ? REMOTE_UNKNOWN : null) };
+}
 var PLACE_WAIT_MS = 2e3;
 var placeInTime = (input, deps) => Promise.race([
   startPlace(input, deps).catch(() => ({})),
-  new Promise((resolve4) => setTimeout(() => resolve4({}), PLACE_WAIT_MS).unref())
+  new Promise((resolve5) => setTimeout(() => resolve5({}), PLACE_WAIT_MS).unref())
 ]);
-async function laterPart(dataDir2, session, cwd, part, wait) {
+async function laterPart(dataDir2, session, cwd, part, wait, dest) {
   const until = Date.now() + wait;
   for (; ; ) {
     const mark = (await readSession(dataDir2, session).catch(() => ({}))).copy;
-    const cached = mark ? await cachedFor(dataDir2, cwd).catch(() => null) : null;
+    const cached = mark ? await cachedFor(dataDir2, cwd, dest).catch(() => null) : null;
     if (cached && cached.key === mark) return cachedContext(cached, dataDir2, cwd, part).text;
     if (Date.now() >= until) return null;
-    await new Promise((resolve4) => setTimeout(resolve4, 50));
+    await new Promise((resolve5) => setTimeout(resolve5, 50));
   }
+}
+async function folderDest(cwd, deps) {
+  if (!deps.routing) return void 0;
+  if (await readRoute(deps.dataDir).catch(() => null) === null) return void 0;
+  const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
+  if (!route) return null;
+  const remote = await Promise.race([
+    (deps.remote ?? gitRemote)(cwd).then((url) => url ? normaliseRemote2(url) : null, () => null),
+    new Promise((resolve5) => setTimeout(() => resolve5(void 0), PLACE_WAIT_MS).unref())
+  ]);
+  if (remote === void 0) return null;
+  const local = await localOf(cwd, remote);
+  const decided = destinationFor({ ...route, places: route.places.map((place) => ({ ...place, reached: true })) }, local.cwd, local.remote, normaliseRemote2);
+  return "dest" in decided ? decided.dest : null;
+}
+async function servedDest(input, session, cwd, deps) {
+  const byFolder = await folderDest(cwd, deps);
+  if (byFolder === void 0 || byFolder === null) return byFolder;
+  const tool = input.tool_input;
+  const state = session && SESSION_ID.test(session) ? await readSession(deps.dataDir, session).catch(() => ({})) : {};
+  const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
+  const named = (tool && typeof tool === "object" ? str2(tool.in_workspace) : null) ?? state.dest ?? route?.here ?? null;
+  return named === byFolder ? named : null;
 }
 async function handleHook(input, deps) {
   const session = str2(input.session_id);
   const event = str2(input.hook_event_name);
   if (event === "PreToolUse") {
     if (!session || !SESSION_ID.test(session) || !START_TOOL.test(str2(input.tool_name) ?? "")) return null;
-    const held = (await readSession(deps.dataDir, session).catch(() => ({}))).instructions ?? null;
-    return startInput(input, session, held, await placeInTime(input, deps));
+    const state = await readSession(deps.dataDir, session).catch(() => ({}));
+    const routed = deps.routing ? await routedInTime(input, deps) : {};
+    return startInput(input, session, state.instructions ?? null, await placeInTime(input, deps), routed);
   }
   if (event === "PostToolUse") {
     const cwd = str2(input.cwd);
-    if (cwd && START_TOOL.test(str2(input.tool_name) ?? "")) await noteServed(deps.dataDir, cwd, input.tool_response, deps.now()).catch(() => void 0);
+    if (cwd && START_TOOL.test(str2(input.tool_name) ?? "")) await noteServed(deps.dataDir, cwd, input.tool_response, deps.now(), await servedDest(input, session, cwd, deps)).catch(() => void 0);
     return null;
   }
   if (deps.part !== void 0 && deps.part > 1) {
     const cwd = str2(input.cwd);
     if (event !== "SessionStart" || !cwd || !session || !SESSION_ID.test(session)) return null;
-    const text = await laterPart(deps.dataDir, session, cwd, deps.part, deps.markWait ?? MARK_WAIT_MS);
+    const text = await laterPart(deps.dataDir, session, cwd, deps.part, deps.markWait ?? MARK_WAIT_MS, await folderDest(cwd, deps));
     return text ? JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }) : null;
   }
   const key = await installKey(deps.dataDir);
@@ -2244,7 +2867,7 @@ async function handleHook(input, deps) {
   if (event === "SessionStart") {
     const model = shaped(input.model, MODEL2);
     const cwd = str2(input.cwd);
-    const cached = cwd ? await cachedFor(deps.dataDir, cwd).catch(() => null) : null;
+    const cached = cwd ? await cachedFor(deps.dataDir, cwd, await folderDest(cwd, deps)).catch(() => null) : null;
     const held = injectedKey(cached);
     const state = await readSession(deps.dataDir, session).catch(() => ({}));
     await writeSession(deps.dataDir, session, { ...state, ...model ? { model } : {}, instructions: held ?? void 0, copy: cached?.key }).catch(() => void 0);
@@ -2254,16 +2877,17 @@ async function handleHook(input, deps) {
   if (event === "UserPromptSubmit") await onPrompt(input, session, key, deps);
   else if (event === "Stop" || event === "SubagentStop") await onStop(input, session, key, deps);
   else return null;
-  if (deps.transport) await flush(deps.dataDir, deps.transport, deps.now());
+  if (deps.routing) await refileHeld(deps, key).catch(() => void 0);
+  if (deps.transport) await flush(deps.dataDir, deps.transport, deps.now(), deps.routing ? { route: await currentRoute(deps) } : {});
   return null;
 }
 
 // src/put.ts
 import { execFile as execFile4 } from "node:child_process";
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { readFile as readFile9, rm as rm7 } from "node:fs/promises";
+import { readFile as readFile10, rm as rm7 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 var LINK = /^\/up\/ws_[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{43}$/;
 function linkProblem(link, signedInTo) {
   let url;
@@ -2287,10 +2911,10 @@ var CONVERTERS = [
   { cmd: "magick", args: (input, output) => [input, "-quality", "82", output] },
   { cmd: "ffmpeg", args: (input, output) => ["-y", "-loglevel", "error", "-i", input, "-c:v", "libwebp", "-quality", "82", output] }
 ];
-var runCommand = (cmd, args) => new Promise((resolve4) => {
+var runCommand = (cmd, args) => new Promise((resolve5) => {
   execFile4(cmd, args, { timeout: RUN_MS, windowsHide: true }, (error) => {
-    if (!error) resolve4("ok");
-    else resolve4(error.code === "ENOENT" ? "missing" : "failed");
+    if (!error) resolve5("ok");
+    else resolve5(error.code === "ENOENT" ? "missing" : "failed");
   });
 });
 var isWebp = (bytes) => bytes.length > 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
@@ -2299,13 +2923,13 @@ async function webpOf(file, bytes, run2 = runCommand) {
   if (!TO_WEBP.test(file)) return { bytes, note: "" };
   let found = false;
   for (const converter of CONVERTERS) {
-    const output = join10(tmpdir(), `cr-put-${randomBytes3(6).toString("hex")}.webp`);
+    const output = join11(tmpdir(), `cr-put-${randomBytes3(6).toString("hex")}.webp`);
     try {
       const ran = await run2(converter.cmd, converter.args(file, output));
       if (ran === "missing") continue;
       found = true;
       if (ran !== "ok") continue;
-      const made = await readFile9(output).catch(() => null);
+      const made = await readFile10(output).catch(() => null);
       if (!made || !isWebp(made)) continue;
       if (made.length >= bytes.length) return { bytes, note: `sent as is: webp came out no smaller (${kb(made.length)} from ${kb(bytes.length)})` };
       return { bytes: made, note: `sent as webp (${kb(made.length)} from ${kb(bytes.length)})` };
@@ -2325,7 +2949,7 @@ async function runPut(flags2, signedInTo, send = fetch, run2 = runCommand) {
   if (!file || !link) return { ok: false, line: "usage: helper put <file> <upload link from CommonRig's file tool, action upload>" };
   const problem = linkProblem(link, signedInTo);
   if (problem) return { ok: false, line: `not sent: ${problem}` };
-  const original = await readFile9(file).catch(() => null);
+  const original = await readFile10(file).catch(() => null);
   if (!original) return { ok: false, line: `not sent: can't read ${file}` };
   const { bytes, note } = keep ? { bytes: original, note: TO_WEBP.test(file) ? "sent as is (--keep)" : "" } : await webpOf(file, original, run2);
   const response = await send(link, { method: "PUT", body: bytes, headers: { "content-length": String(bytes.length) }, redirect: "error" });
@@ -2335,7 +2959,7 @@ ${note}` : body };
 }
 
 // src/decide.ts
-import { readFile as readFile10 } from "node:fs/promises";
+import { readFile as readFile11 } from "node:fs/promises";
 var DECIDE_TIMEOUT_MS = 1500;
 var PRESETS = ["reads_like", "pick_best_hit", "covers_topic", "lane_state", "failure_triage", "skill_suggest"];
 var flag = (flags2, name) => {
@@ -2349,7 +2973,7 @@ async function decideArgs(flags2) {
   const caller = flag(flags2, "--caller");
   const timeout2 = Number(flag(flags2, "--timeout") ?? 1e3);
   if (!stateFile) return "usage: helper decide --preset <name> --state-file <input.json> | --state-file <state> --questions-file <questions.json> [--caller <label>] [--timeout <ms>]";
-  const text = await readFile10(stateFile, "utf8");
+  const text = await readFile11(stateFile, "utf8");
   const extra = { ...caller ? { caller } : {}, timeout_ms: Number.isFinite(timeout2) ? Math.min(Math.max(timeout2, 300), 1e3) : 1e3 };
   if (preset) {
     if (!PRESETS.includes(preset)) return `preset is one of ${PRESETS.join(", ")}`;
@@ -2361,21 +2985,21 @@ async function decideArgs(flags2) {
     state = JSON.parse(text);
   } catch {
   }
-  return { state, questions: JSON.parse(await readFile10(questionsFile, "utf8")), ...extra };
+  return { state, questions: JSON.parse(await readFile11(questionsFile, "utf8")), ...extra };
 }
 
 // src/raise.ts
-import { readFile as readFile11 } from "node:fs/promises";
+import { readFile as readFile12 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var INTAKE_SCOPE = "intake:write offline_access";
 var KINDS = ["bug", "finding", "task"];
 var MAX_BODY_BYTES = 2e4;
 var MAX_REPORT_BYTES = 6e4;
 var TIMEOUT_MS = 1e4;
-var intakeDir = () => process.env.COMMONRIG_INTAKE_DIR || join11(homedir(), ".commonrig-intake");
+var intakeDir = () => process.env.COMMONRIG_INTAKE_DIR || join12(homedir(), ".commonrig-intake");
 var one = (flags2, name) => flagValues(flags2, name).at(-1);
-async function raiseArgs(flags2, read4 = readFile11) {
+async function raiseArgs(flags2, read4 = readFile12) {
   const title = one(flags2, "--title")?.trim();
   const kind = one(flags2, "--kind") ?? "bug";
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
@@ -2394,7 +3018,7 @@ async function raise(dir, args, fetcher = fetch) {
   if ("line" in done) return done;
   return { ok: true, line: done.said.again ? `${done.said.id} seen again, ${done.said.count} times` : `${done.said.id} raised, not planned` };
 }
-async function reportArgs(flags2, read4 = readFile11) {
+async function reportArgs(flags2, read4 = readFile12) {
   const title = one(flags2, "--title")?.trim();
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
   const file = one(flags2, "--body-file");
@@ -2413,7 +3037,42 @@ async function pushReport(dir, args, fetcher = fetch) {
   if ("line" in done) return done;
   return { ok: true, line: done.said.again ? `${done.said.id} seen again, ${done.said.count} times` : `${done.said.id} pushed to the Inbox` };
 }
-async function callIntake(dir, tool, args, fetcher) {
+async function checklistArgs(flags2, read4 = readFile12) {
+  const title = one(flags2, "--title")?.trim();
+  const key = one(flags2, "--key")?.trim();
+  const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
+  const file = one(flags2, "--steps-file");
+  if (!title) return "a --title is needed";
+  if (!key) return "a --key is needed: the same key keeps the same checklist";
+  if (!file) return "a --steps-file holding a JSON list of steps is needed";
+  const bytes = await read4(file).catch(() => null);
+  if (!bytes) return `can't read ${file}`;
+  let list;
+  try {
+    list = JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return `${file} is not JSON`;
+  }
+  const word = (value) => typeof value === "string" && value.trim() ? maskSecrets(value) : void 0;
+  if (!Array.isArray(list)) return `${file} holds a JSON list of steps`;
+  const steps = [];
+  for (const row of list) {
+    const stepKey = typeof row?.key === "string" && row.key.trim() ? row.key : void 0;
+    const [text, detail, code] = [word(row?.text), word(row?.detail), word(row?.code)];
+    if (!stepKey || !text) return `every step in ${file} needs a key and a text`;
+    steps.push({ key: stepKey, text, ...detail ? { detail } : {}, ...code ? { code } : {} });
+  }
+  const project = one(flags2, "--project");
+  return { title: maskSecrets(title), key, steps, source: maskSecrets(source), ...project ? { project } : {} };
+}
+async function pushChecklist(dir, args, fetcher = fetch) {
+  const done = await callIntake(dir, "intake_checklist", args, fetcher, true);
+  if ("line" in done) return done;
+  const said2 = done.said;
+  if (!said2.id) return { ok: true, line: "nothing to list, no checklist" };
+  return { ok: true, line: `${said2.id} ${said2.open} open: ${said2.added} added, ${said2.cleared} cleared, ${said2.reopened} opened again` };
+}
+async function callIntake(dir, tool, args, fetcher, mayMakeNothing = false) {
   const held = await readCredentials(dir);
   if (!held) return { ok: false, line: "not signed in for raising: run raise connect <workspace mcp url> first" };
   assertSafeUrl(held.url);
@@ -2434,19 +3093,19 @@ async function callIntake(dir, tool, args, fetcher) {
   const reply = JSON.parse(data ?? "null");
   const text = reply?.result?.content?.[0]?.text ?? "";
   const said2 = JSON.parse(text || "{}");
-  if (reply?.result?.isError || said2.error || !said2.id) return { ok: false, line: `refused: ${said2.error?.code ?? "error"}: ${said2.error?.message ?? "no reason given"}` };
-  return { said: { ...said2, id: said2.id } };
+  if (reply?.result?.isError || said2.error || !said2.id && !(mayMakeNothing && said2.id === null)) return { ok: false, line: `refused: ${said2.error?.code ?? "error"}: ${said2.error?.message ?? "no reason given"}` };
+  return { said: { ...said2, id: said2.id ?? "" } };
 }
 
 // src/runner-adapters.ts
-import { readFile as readFile12 } from "node:fs/promises";
-import { join as join12 } from "node:path";
+import { readFile as readFile13 } from "node:fs/promises";
+import { join as join13 } from "node:path";
 var RUNNER_HARNESSES = ["claude", "codex", "opencode", "custom"];
 async function runnerCommand(harness, dir) {
   if (harness === "claude") return { command: "claude", args: ["-p"] };
   if (harness === "codex") return { command: "codex", args: ["exec", "-"] };
   if (harness === "opencode") return { command: "opencode", args: ["run"] };
-  const config = JSON.parse(await readFile12(join12(dir, "executor.json"), "utf8"));
+  const config = JSON.parse(await readFile13(join13(dir, "executor.json"), "utf8"));
   if (!config || typeof config !== "object") throw new Error("executor.json must contain command and args");
   const { command: command2, args } = config;
   if (typeof command2 !== "string" || !command2.trim() || command2.includes("\0") || !Array.isArray(args) || !args.every((arg) => typeof arg === "string" && !arg.includes("\0"))) throw new Error("executor.json must contain a command and an array of string arguments");
@@ -2455,9 +3114,9 @@ async function runnerCommand(harness, dir) {
 
 // src/runner.ts
 import { spawn } from "node:child_process";
-import { mkdir as mkdir4, readFile as readFile13, rename as rename3, rm as rm8, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir4, readFile as readFile14, rename as rename3, rm as rm8, writeFile as writeFile3 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { dirname, join as join13, resolve, sep } from "node:path";
+import { dirname as dirname2, join as join14, resolve as resolve2, sep } from "node:path";
 
 // ../domain/src/export-tree.ts
 var TITLES = {
@@ -2718,8 +3377,8 @@ var RUNNER_POLL_MS = 2 * 60 * 1e3;
 var TIMEOUT_MS2 = 15e3;
 var SUMMARY_CHARS = 1500;
 var RUN_LIMIT_MS = 2 * 60 * 60 * 1e3;
-var runnerDir = () => process.env.COMMONRIG_RUNNER_DIR || join13(homedir2(), ".commonrig-runner");
-var exportDir = (dir) => process.env.COMMONRIG_EXPORT_DIR || join13(dir, "export");
+var runnerDir = () => process.env.COMMONRIG_RUNNER_DIR || join14(homedir2(), ".commonrig-runner");
+var exportDir = (dir) => process.env.COMMONRIG_EXPORT_DIR || join14(dir, "export");
 var MAX_PAGES = 1e4;
 async function runnerCall(dir, name, args, fetcher = fetch) {
   const held = await readCredentials(dir);
@@ -2759,7 +3418,7 @@ async function runHarness(harness, brief, env = {}, dir = runnerDir()) {
   } catch {
     return { code: 127, tail: "Configure executor.json with command and args in your runner folder first" };
   }
-  return new Promise((resolve4) => {
+  return new Promise((resolve5) => {
     const { command: command2, args } = how;
     const child = spawn(command2, args, { stdio: ["pipe", "pipe", "pipe"], shell: harness !== "custom" && process.platform === "win32", windowsHide: true, env: { ...process.env, ...env } });
     let tail = "";
@@ -2772,11 +3431,11 @@ async function runHarness(harness, brief, env = {}, dir = runnerDir()) {
     const limit = setTimeout(() => child.kill(), RUN_LIMIT_MS);
     child.on("error", (error) => {
       clearTimeout(limit);
-      resolve4({ code: 127, tail: `could not start ${command2}: ${error.message}` });
+      resolve5({ code: 127, tail: `could not start ${command2}: ${error.message}` });
     });
     child.on("close", (code) => {
       clearTimeout(limit);
-      resolve4({ code: code ?? 1, tail });
+      resolve5({ code: code ?? 1, tail });
     });
     child.stdin.end(brief);
   });
@@ -2827,16 +3486,16 @@ async function readLinks(links, read4 = readLink) {
 var summaryOf = (tail) => maskSecrets(tail.trim().slice(-SUMMARY_CHARS));
 async function readPrompted(dir) {
   try {
-    return new Set(JSON.parse(await readFile13(join13(dir, "prompted.json"), "utf8")));
+    return new Set(JSON.parse(await readFile14(join14(dir, "prompted.json"), "utf8")));
   } catch {
     return /* @__PURE__ */ new Set();
   }
 }
 async function writeBrief(dir, record) {
-  const folder = join13(dir, "briefs");
+  const folder = join14(dir, "briefs");
   await mkdir4(folder, { recursive: true, mode: 448 });
-  const path = join13(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
-  await writeFile2(path, record.brief, { mode: 384 });
+  const path = join14(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
+  await writeFile3(path, record.brief, { mode: 384 });
   return path;
 }
 async function execute(dir, handle, harness, record, io) {
@@ -2870,17 +3529,17 @@ async function execute(dir, handle, harness, record, io) {
   io.say(`  ${record.id} ${ok ? "done" : `failed (exit ${done.code})`}`);
 }
 async function pullExport(dir, parts, io) {
-  const target = resolve(exportDir(dir));
+  const target = resolve2(exportDir(dir));
   const fresh = `${target}.new`;
   await rm8(fresh, { recursive: true, force: true });
   await mkdir4(fresh, { recursive: true, mode: 448 });
   const counts = {};
   let written = 0;
   const put = async (path, text) => {
-    const file = resolve(fresh, path);
+    const file = resolve2(fresh, path);
     if (!file.startsWith(fresh + sep)) return;
-    await mkdir4(dirname(file), { recursive: true, mode: 448 });
-    await writeFile2(file, text, { mode: 384 });
+    await mkdir4(dirname2(file), { recursive: true, mode: 448 });
+    await writeFile3(file, text, { mode: 384 });
     written += 1;
   };
   for (const part of parts) {
@@ -2940,14 +3599,14 @@ async function runnerOnce(dir, allowed, io) {
     prompted.add(record.id);
     if (io.ask && harness && await io.ask(`  run ${record.id} with ${harness} now? [y/N] `)) await execute(dir, reply.handle, harness, record, io);
   }
-  await writeFile2(join13(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
+  await writeFile3(join14(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
   return reply.due.length;
 }
 
 // src/quota.ts
 import { spawn as spawn2 } from "node:child_process";
-import { readFile as readFile14, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join14 } from "node:path";
+import { readFile as readFile15, writeFile as writeFile4 } from "node:fs/promises";
+import { join as join15 } from "node:path";
 
 // ../domain/src/quota.ts
 var QUOTA_EVERY_MS = 5 * 6e4;
@@ -2994,7 +3653,7 @@ var OFF_BACKOFF_MS = 60 * 6e4;
 var OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key";
 var read2 = async (path) => {
   try {
-    return JSON.parse(await readFile14(path, "utf8"));
+    return JSON.parse(await readFile15(path, "utf8"));
   } catch {
     return null;
   }
@@ -3004,20 +3663,20 @@ var left = (value) => typeof value === "number" ? `${Math.round(value)}%` : "?";
 async function recordStatusline(dir, raw, now, env = process.env) {
   const readings = claudeReadings(raw, accountLabel(env));
   if (!readings.length) return "";
-  await writeFile3(join14(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
+  await writeFile4(join15(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
   const five = readings.find((row) => row.window === "five_hour");
   const seven = readings.find((row) => row.window === "seven_day");
   return `5h ${left(five?.used_pct)} \xB7 7d ${left(seven?.used_pct)}`;
 }
 async function postDue(dir, now) {
-  const state = await read2(join14(dir, QUOTA_STATE));
+  const state = await read2(join15(dir, QUOTA_STATE));
   if (!state) return true;
   if (state.off_until && now < state.off_until) return false;
   return now - state.sent_at >= QUOTA_EVERY_MS;
 }
 async function collect(dir, env, fetcher = fetch) {
   const out = [];
-  const local = await read2(join14(dir, QUOTA_FILE));
+  const local = await read2(join15(dir, QUOTA_FILE));
   if (local?.readings) out.push(...local.readings);
   const key = env.COMMONRIG_OPENROUTER_KEY ?? env.OPENROUTER_API_KEY;
   if (key) {
@@ -3035,7 +3694,7 @@ async function postQuota(dir, now, call, env = process.env, fetcher = fetch, for
   if (!readings.length) return "nothing to send";
   const said2 = JSON.parse(await call(readings));
   const off = said2.on === false;
-  await writeFile3(join14(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
+  await writeFile4(join15(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
   return off ? "off" : "sent";
 }
 function postBehind(dir) {
@@ -3045,11 +3704,11 @@ function postBehind(dir) {
 }
 
 // src/cli.ts
-import { mkdir as mkdir7, readFile as readFile18 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile19, rm as rm11 } from "node:fs/promises";
 
 // src/track.ts
-import { mkdir as mkdir5, readFile as readFile15, writeFile as writeFile4 } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { mkdir as mkdir5, readFile as readFile16, writeFile as writeFile5 } from "node:fs/promises";
+import { join as join16 } from "node:path";
 var SESSION_ID2 = /^[\w.:-]{1,128}$/;
 var MARKS2 = "track-asked.json";
 var MAX_MARKS = 200;
@@ -3060,7 +3719,7 @@ function askLine(counts) {
 }
 async function readMarks(dir) {
   try {
-    const parsed = JSON.parse(await readFile15(join15(dir, MARKS2), "utf8"));
+    const parsed = JSON.parse(await readFile16(join16(dir, MARKS2), "utf8"));
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
@@ -3069,7 +3728,7 @@ async function readMarks(dir) {
 async function writeMarks(dir, marks) {
   const kept = Object.entries(marks).slice(-MAX_MARKS);
   await mkdir5(dir, { recursive: true });
-  await writeFile4(join15(dir, MARKS2), JSON.stringify(Object.fromEntries(kept)));
+  await writeFile5(join16(dir, MARKS2), JSON.stringify(Object.fromEntries(kept)));
 }
 async function handleTrack(mode, input, deps) {
   const session = typeof input.session_id === "string" && SESSION_ID2.test(input.session_id) ? input.session_id : null;
@@ -3090,9 +3749,9 @@ async function handleTrack(mode, input, deps) {
 
 // src/sweep.ts
 import { execFile as execFile5, spawn as spawn3 } from "node:child_process";
-import { lstat, opendir, readFile as readFile16, realpath, rm as rm9, rmdir, unlink, writeFile as writeFile5 } from "node:fs/promises";
+import { lstat, opendir, readFile as readFile17, realpath as realpath2, rm as rm9, rmdir, unlink, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname2 } from "node:os";
-import { join as join16, relative, resolve as resolve2, sep as sep2 } from "node:path";
+import { join as join17, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
 // ../domain/src/artifacts.ts
 var ARTIFACT_HOST = /^[A-Za-z0-9][\w.-]{0,63}$/;
@@ -3122,24 +3781,24 @@ async function sweepHosts(dir, env = process.env) {
   const from = (list) => Array.isArray(list) ? list.map(String).map((name) => name.trim()).filter(isArtifactHost).slice(0, 8) : [];
   const said2 = from((env.COMMONRIG_HOSTS ?? "").split(","));
   if (said2.length) return said2;
-  const saved = from(await readFile16(join16(dir, SWEEP_HOSTS), "utf8").then((text) => JSON.parse(text), () => null));
+  const saved = from(await readFile17(join17(dir, SWEEP_HOSTS), "utf8").then((text) => JSON.parse(text), () => null));
   if (saved.length) return saved;
   const own = hostname2().split(".")[0]?.toLowerCase() ?? "";
   return isArtifactHost(own) ? [own] : [];
 }
 async function saveSweepHosts(dir, hosts) {
   const names = hosts.map((name) => name.trim()).filter(isArtifactHost).slice(0, 8);
-  await writeFile5(join16(dir, SWEEP_HOSTS), JSON.stringify(names));
+  await writeFile6(join17(dir, SWEEP_HOSTS), JSON.stringify(names));
   return names;
 }
 async function sweepDue(dir, now) {
-  const state = await readFile16(join16(dir, SWEEP_STATE), "utf8").then((text) => JSON.parse(text), () => null);
+  const state = await readFile17(join17(dir, SWEEP_STATE), "utf8").then((text) => JSON.parse(text), () => null);
   return !state || typeof state.ran_at !== "number" || now - state.ran_at >= SWEEP_EVERY_MS || state.ran_at > now;
 }
 async function takeSweep(dir, now) {
-  const taken = await withLock(join16(dir, "sweep.lock"), now, async () => {
+  const taken = await withLock(join17(dir, "sweep.lock"), now, async () => {
     if (!await sweepDue(dir, now)) return false;
-    await writeFile5(join16(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
+    await writeFile6(join17(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
     return true;
   });
   return taken === true;
@@ -3151,7 +3810,7 @@ function sweepBehind(dir) {
 }
 var sameHost = (hosts, host) => hosts.some((name) => name.toLowerCase() === host.toLowerCase());
 var flat = (path, platform) => {
-  const full = resolve2(path).replace(/[\\/]+$/, "");
+  const full = resolve3(path).replace(/[\\/]+$/, "");
   return platform === "win32" ? full.toLowerCase() : full;
 };
 var within = (inner, outer, platform) => {
@@ -3170,7 +3829,7 @@ async function findLinks(root) {
     for await (const entry of entries) {
       seen += 1;
       if (seen > MAX_ENTRIES) return null;
-      const path = join16(folder, entry.name);
+      const path = join17(folder, entry.name);
       if (entry.isSymbolicLink()) links.push(path);
       else if (entry.isDirectory()) stack.push(path);
     }
@@ -3201,7 +3860,7 @@ async function checkRow(row, deps) {
   if (within(home, row.path, platform)) return stays("holds the home folder");
   if (row.check === "clean-merged" && row.kind === "worktree") return checkWorktree(row.path, platform, git2);
   if (!SWEEP_PLAIN_KINDS.includes(row.kind) || row.check) return stays(`${row.kind}: remove by hand`);
-  const holdsGit = await lstat(join16(row.path, ".git")).then(() => true, () => false);
+  const holdsGit = await lstat(join17(row.path, ".git")).then(() => true, () => false);
   if (holdsGit) return stays("holds a git checkout");
   return {
     act: async () => {
@@ -3215,7 +3874,7 @@ async function checkWorktree(path, platform, git2) {
   const parsed = await git2(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]);
   const [top, gitDir, common] = parsed.stdout.split(/\r?\n/);
   if (parsed.code !== 0 || !top || !gitDir || !common) return stays("not a git worktree");
-  const real = async (p) => flat(await realpath(p).catch(() => p), platform);
+  const real = async (p) => flat(await realpath2(p).catch(() => p), platform);
   if (await real(top) !== await real(path)) return stays("not the top of a worktree");
   if (await real(gitDir) === await real(common)) return stays("a main checkout, not a linked worktree");
   const status = await git2(path, ["status", "--porcelain=v1", "--untracked-files=normal"]);
@@ -3252,7 +3911,7 @@ async function checkWorktree(path, platform, git2) {
       if (tracked.code !== 0 || tracked.stdout.trim()) return stays("junctions");
     }
   }
-  const mainRepo = /[\\/]\.git$/.test(common) ? resolve2(common, "..") : common;
+  const mainRepo = /[\\/]\.git$/.test(common) ? resolve3(common, "..") : common;
   return {
     act: async () => {
       if (links?.length && !await dropLinks(path)) return { stays: "junctions" };
@@ -3302,8 +3961,8 @@ async function runSweep(deps) {
 var RELEASE_KEYS = ["MCowBQYDK2VwAyEAi8y0ShXULz6qfSv9l7mpyj8fZqgZO1b00YJwYg6Yozc="];
 
 // src/where.ts
-import { mkdir as mkdir6, readFile as readFile17, realpath as realpath2, rm as rm10, writeFile as writeFile6 } from "node:fs/promises";
-import { basename, dirname as dirname2, join as join17, resolve as resolve3 } from "node:path";
+import { mkdir as mkdir6, readFile as readFile18, realpath as realpath3, rm as rm10, writeFile as writeFile7 } from "node:fs/promises";
+import { basename, dirname as dirname3, join as join18, resolve as resolve4 } from "node:path";
 
 // src/release.ts
 import { createHash as createHash4, createPublicKey, verify } from "node:crypto";
@@ -3343,12 +4002,12 @@ function checkRelease(keys, manifestText, bundle, signature) {
 // src/where.ts
 var WHERE_FILE = "helper.json";
 var WHERE_KEPT_FILE = "where-kept.json";
-var read3 = (path) => readFile17(path).catch(() => null);
+var read3 = (path) => readFile18(path).catch(() => null);
 async function launcherProblem(launcher, keys) {
   if (!launcher) return "no launcher path";
   if (keys.length === 0) return "not a signed release: no release key pinned";
-  const here = dirname2(launcher);
-  const manifestText = (await read3(join17(here, "release.json")))?.toString("utf8") ?? null;
+  const here = dirname3(launcher);
+  const manifestText = (await read3(join18(here, "release.json")))?.toString("utf8") ?? null;
   let bundle = null;
   let files = {};
   try {
@@ -3357,7 +4016,7 @@ async function launcherProblem(launcher, keys) {
     if (parsed?.files && typeof parsed.files === "object") files = parsed.files;
   } catch {
   }
-  const check = checkRelease(keys, manifestText, bundle ? await read3(join17(here, bundle)) : null, (await read3(join17(here, "release.sig")))?.toString("utf8") ?? null);
+  const check = checkRelease(keys, manifestText, bundle ? await read3(join18(here, bundle)) : null, (await read3(join18(here, "release.sig")))?.toString("utf8") ?? null);
   if (!check.ok) return `not a signed release: ${check.reason}`;
   const name = basename(launcher);
   if (name === check.manifest.bundle || typeof files[name] !== "string") return "not run through a release launcher";
@@ -3365,9 +4024,9 @@ async function launcherProblem(launcher, keys) {
   if (!bytes || releaseDigest(bytes) !== files[name]) return `${name} is not the released ${check.manifest.version}`;
   return null;
 }
-var realLauncher = (launcher) => launcher ? realpath2(launcher).catch(() => launcher) : Promise.resolve(launcher);
+var realLauncher = (launcher) => launcher ? realpath3(launcher).catch(() => launcher) : Promise.resolve(launcher);
 var sameFolder = (a, b) => {
-  const norm = (path) => process.platform === "win32" ? resolve3(path).toLowerCase() : resolve3(path);
+  const norm = (path) => process.platform === "win32" ? resolve4(path).toLowerCase() : resolve4(path);
   return norm(a) === norm(b);
 };
 async function noteWhere(args) {
@@ -3375,22 +4034,22 @@ async function noteWhere(args) {
   const problem = await launcherProblem(launcher, args.keys);
   const why = problem ?? ((await readCredentials(args.data))?.refresh_token ? null : `not signed in here (${args.data})`);
   if (why) {
-    await mkdir6(args.data, { recursive: true }).then(() => writeFile6(join17(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
+    await mkdir6(args.data, { recursive: true }).then(() => writeFile7(join18(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
     return { wrote: false, why };
   }
   const text = JSON.stringify({ path: launcher, data: args.data });
-  const file = join17(args.home, WHERE_FILE);
-  if (await readFile17(file, "utf8").catch(() => null) !== text) {
+  const file = join18(args.home, WHERE_FILE);
+  if (await readFile18(file, "utf8").catch(() => null) !== text) {
     await mkdir6(args.home, { recursive: true });
     await writeAtomic(file, text);
   }
-  await rm10(join17(args.data, WHERE_KEPT_FILE), { force: true }).catch(() => void 0);
+  await rm10(join18(args.data, WHERE_KEPT_FILE), { force: true }).catch(() => void 0);
   return { wrote: true };
 }
 async function whereStatus(home, data) {
   let named;
   try {
-    named = JSON.parse(await readFile17(join17(home, WHERE_FILE), "utf8")).data;
+    named = JSON.parse(await readFile18(join18(home, WHERE_FILE), "utf8")).data;
   } catch {
     return { helper_json: "missing", kept_why: await keptWhy(data) };
   }
@@ -3400,7 +4059,7 @@ async function whereStatus(home, data) {
 }
 async function keptWhy(data) {
   try {
-    const value = JSON.parse(await readFile17(join17(data, WHERE_KEPT_FILE), "utf8")).why;
+    const value = JSON.parse(await readFile18(join18(data, WHERE_KEPT_FILE), "utf8")).why;
     return typeof value === "string" ? value : null;
   } catch {
     return null;
@@ -3412,7 +4071,7 @@ var MAX_INPUT_BYTES = 8 * 1024 * 1024;
 var TRACK_TIMEOUT_MS = 2500;
 var ARTIFACTS_TIMEOUT_MS = 1e4;
 var START_DEADLINE_MS = 8e3;
-var dataDir = () => process.env.CLAUDE_PLUGIN_DATA || join18(homedir4(), ".commonrig");
+var dataDir = () => process.env.CLAUDE_PLUGIN_DATA || join19(homedir4(), ".commonrig");
 async function transport(dir) {
   const held = await readCredentials(dir);
   if (!held?.refresh_token) return null;
@@ -3433,7 +4092,7 @@ async function pastedLine() {
   for await (const line of lines) if (line.trim()) return line;
   return null;
 }
-var laneDir = () => process.env.COMMONRIG_LANE_DIR || join18(homedir4(), ".commonrig-lane");
+var laneDir = () => process.env.COMMONRIG_LANE_DIR || join19(homedir4(), ".commonrig-lane");
 function machineAsks(primary, args, runnerExtra = {}) {
   const wants = (kind) => kind === primary || args.includes(`--${kind}`) || args.includes("--all");
   const asks = [];
@@ -3469,6 +4128,7 @@ function pickAddress(given, held, command2, usage) {
   return null;
 }
 async function runConnect(dir, args) {
+  await rm11(join19(dir, ROUTE_FILE), { force: true });
   const noBrowser = args.includes("--no-browser");
   const given = [...args.filter((arg) => !arg.startsWith("--")), process.env.CLAUDE_PLUGIN_OPTION_WORKSPACE_URL];
   const url = pickAddress(given, (await readCredentials(dir))?.url, "/commonrig:connect", "usage: helper connect <workspace mcp url> [--lanes] [--intake] [--runner] [--all] [--decisions] [--no-browser] [--loopback]");
@@ -3525,6 +4185,19 @@ ${authorizeUrl}`);
   if (action === "disconnect") {
     await removeCredentials(dir);
     console.log("signed out here. Revoke the device under Agents to end it on the server too");
+    return;
+  }
+  if (action === "checklist") {
+    const asked = await checklistArgs(rest);
+    if (typeof asked === "string") {
+      console.log(`usage: helper raise checklist --key <name> --title <words> --steps-file <json file> [--project <p>] [--source <program>]
+${asked}`);
+      process.exitCode = 2;
+      return;
+    }
+    const pushed = await pushChecklist(dir, asked);
+    console.log(pushed.line);
+    if (!pushed.ok) process.exitCode = 1;
     return;
   }
   if (action === "report") {
@@ -3603,7 +4276,7 @@ ${authorizeUrl}`);
   const allowed = asked ?? null;
   const ask = once && process.stdin.isTTY ? async (question) => {
     const lines = createInterface2({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise((resolve4) => lines.question(question, resolve4));
+    const answer = await new Promise((resolve5) => lines.question(question, resolve5));
     lines.close();
     return /^y(es)?$/i.test(answer.trim());
   } : null;
@@ -3617,7 +4290,7 @@ ${authorizeUrl}`);
   console.log(`runner polling every ${RUNNER_POLL_MS / 6e4} minutes${allowed ? `, running ${allowed} on records set to execute` : ", prompting only"}. Ctrl+C stops it`);
   for (; ; ) {
     await runnerOnce(dir, allowed, io).catch((error) => console.log(`poll failed: ${error instanceof Error ? error.message : "unknown error"}`));
-    await new Promise((resolve4) => setTimeout(resolve4, RUNNER_POLL_MS));
+    await new Promise((resolve5) => setTimeout(resolve5, RUNNER_POLL_MS));
   }
 }
 async function readStdin() {
@@ -3630,13 +4303,16 @@ async function readStdin() {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-var noteWhere2 = () => noteWhere({ home: join18(homedir4(), ".commonrig"), launcher: process.argv[1] ?? "", data: dataDir(), keys: RELEASE_KEYS, now: Date.now() });
+var noteWhere2 = () => noteWhere({ home: join19(homedir4(), ".commonrig"), launcher: process.argv[1] ?? "", data: dataDir(), keys: RELEASE_KEYS, now: Date.now() });
 async function runTrack(mode) {
   try {
     const input = JSON.parse(await readStdin());
     const dir = dataDir();
     const held = await readCredentials(dir);
-    const check = held?.refresh_token ? async (args) => JSON.parse(await mcpCall({ url: held.url, getToken: () => accessToken(dir, Date.now()), onUnauthorized: () => dropAccessToken(dir), timeoutMs: TRACK_TIMEOUT_MS }, "prompt_check", args)) : null;
+    const check = held?.refresh_token ? async (args) => {
+      const dest = await sessionDest(dir, args.client_session, Date.now());
+      return JSON.parse(await mcpCall({ url: held.url, getToken: () => accessToken(dir, Date.now()), onUnauthorized: () => dropAccessToken(dir), timeoutMs: TRACK_TIMEOUT_MS }, "prompt_check", dest ? { ...args, in_workspace: dest } : args));
+    } : null;
     const out = await handleTrack(mode, input, { dataDir: dir, check });
     if (out) process.stdout.write(out);
   } catch {
@@ -3721,7 +4397,7 @@ async function runCodexHook(flags2) {
       return { source: codexSourceOfArgs(args), read: args !== null };
     };
     const usage = (row, session) => readCodexUsage(row.transcript_path, session, row.model);
-    const out = await handleHook(input, { dataDir: dir, transport: null, now: Date.now, source, usage });
+    const out = await handleHook(input, { dataDir: dir, transport: null, now: Date.now, source, usage, routing: true });
     if (out) process.stdout.write(out);
     if ((await readCredentials(dir))?.refresh_token) flushBehind(dir);
   } catch {
@@ -3734,7 +4410,7 @@ async function runHook(flags2) {
     const input = JSON.parse(await readStdin());
     const part = partOf(flags2);
     const later = part !== void 0 && part > 1;
-    const work = (async () => handleHook(input, { dataDir: dataDir(), transport: later ? null : await transport(dataDir()), now: Date.now, source: realSource, part }))();
+    const work = (async () => handleHook(input, { dataDir: dataDir(), transport: later ? null : await transport(dataDir()), now: Date.now, source: realSource, part, routing: true }))();
     const fallback = later ? null : sessionStartFallback(input);
     let timer;
     const out = fallback ? await Promise.race([work, new Promise((done) => {
@@ -3778,7 +4454,7 @@ async function runNeverSend(dir, args) {
     await writeNeverSend(dir, { ...read4, mode: rest[0] });
     console.log(rest[0] === "drop" ? "never-send: a prompt or reply with a listed word stays on this machine" : "never-send: listed words are swapped for [withheld] before anything is sent");
   } else if (action === "list") {
-    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, file: join18(dir, "never-send.json") }));
+    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, file: join19(dir, "never-send.json") }));
   } else {
     console.log('usage: helper never-send add <word or "a phrase"...> | remove <word...> | mode drop|mask | list');
     process.exitCode = 2;
@@ -3796,9 +4472,9 @@ async function runNames(dir, flags2) {
     if (!kept) return;
     const live = await transport(dir);
     if (live) await flush(dir, live, Date.now(), true).catch(() => void 0);
-    console.log(`${action === "add" ? "added" : "removed"}. ${kept.length} private name${kept.length === 1 ? "" : "s"} on this machine, in ${join18(dir, NAMES_FILE)}`);
+    console.log(`${action === "add" ? "added" : "removed"}. ${kept.length} private name${kept.length === 1 ? "" : "s"} on this machine, in ${join19(dir, NAMES_FILE)}`);
   } else if (action === "check" && name) {
-    const texts = await readFile18(name, "utf8").then((raw) => JSON.parse(raw.replace(/^﻿/, ""))).catch(() => null);
+    const texts = await readFile19(name, "utf8").then((raw) => JSON.parse(raw.replace(/^﻿/, ""))).catch(() => null);
     if (!Array.isArray(texts)) {
       console.log("not checked: the file must hold a JSON list of texts, one a record");
       process.exitCode = 2;
@@ -3834,6 +4510,43 @@ async function runQuota(flags2) {
   const call = (readings) => mcpCall({ url: held.url, getToken: () => accessToken(dir, Date.now()), onUnauthorized: () => dropAccessToken(dir), timeoutMs: ARTIFACTS_TIMEOUT_MS }, "quota_report", { readings });
   console.log(`quota: ${await postQuota(dir, Date.now(), call, process.env, fetch, flags2.includes("--now"))}`);
 }
+var underAgent = () => Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT || process.env.CODEX_SANDBOX || process.env.CODEX_MANAGED_BY_NPM);
+async function runPlace(dir, flags2) {
+  const [first, second] = flags2;
+  const held = await heldList(dir);
+  if (!first || first === "list" || first === "show") {
+    if (first === "show" && underAgent()) {
+      process.exitCode = 2;
+      return console.log("place show prints held words, so it runs only in your own terminal, never through an agent");
+    }
+    if (!held.length) return console.log("nothing held");
+    const now = Date.now();
+    for (const entry of held) {
+      const head = `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : ""}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old, goes in ${Math.max(0, Math.round((entry.at + HELD_MAX_MS - now) / 864e5))} days`;
+      console.log(first === "show" ? `${head}
+${entry.row.text ?? "[withheld block]"}
+` : head);
+    }
+    return console.log(first === "show" ? "" : "Words stay off this list: read them in your own terminal with `place show`.");
+  }
+  if (!/^[0-9a-f]{8}$/.test(first) || !second || !/^[\w-]{1,64}$/.test(second)) {
+    process.exitCode = 2;
+    return console.log("usage: place [list|show] | place <id> <workspace> | place <id> drop");
+  }
+  const live = await transport(dir);
+  const route = live ? await currentRoute({ dataDir: dir, transport: live, now: Date.now }) : await readRoute(dir);
+  const out = await placeHeld(dir, first, second, route, Date.now());
+  const said2 = {
+    placed: `sent to ${second} with the next capture send`,
+    dropped: "dropped",
+    not_reached: `this helper does not reach ${second}: tick it in its capture reach in the app first`,
+    no_such: "no held row by that id",
+    spool_full: "the send queue is full: it stays held, try again once it drains",
+    busy: "another hook is using the held rows: try again"
+  };
+  console.log(said2[out]);
+  if (out === "placed" && live) await flush(dir, live, Date.now(), { route }).catch(() => void 0);
+}
 async function runCommand2(command2, flags2) {
   const dir = dataDir();
   const key = await installKey(dir);
@@ -3847,11 +4560,16 @@ async function runCommand2(command2, flags2) {
     await runConnect(dir, flags2);
   } else if (command2 === "disconnect") {
     await removeCredentials(dir);
+    await rm11(join19(dir, ROUTE_FILE), { force: true });
     console.log("signed out here. Revoke the device under Connections to end it on the server too");
   } else if (command2 === "status") {
     const list = await readNeverSend(dir);
     const neverSend = list === "unreadable" ? "unreadable: holding everything back" : { mode: list.mode, words: list.words.length };
-    console.log(JSON.stringify({ signed_in: Boolean(await transport(dir)), pause: await pauseState(dir, Date.now()), never_send: neverSend, spool: await spoolStatus(dir), ...await whereStatus(join18(homedir4(), ".commonrig"), dir) }));
+    const route = await readRoute(dir);
+    const routing = route ? { here: route.here, reaches: route.places.filter((place) => place.reached).map((place) => place.name), folder_rules: route.folders.length, read_min_ago: Math.round((Date.now() - route.at) / 6e4) } : "not read yet";
+    console.log(JSON.stringify({ signed_in: Boolean(await transport(dir)), pause: await pauseState(dir, Date.now()), never_send: neverSend, spool: await spoolStatus(dir), routing, ...await whereStatus(join19(homedir4(), ".commonrig"), dir) }));
+  } else if (command2 === "place") {
+    await runPlace(dir, flags2);
   } else if (command2 === "names") {
     await runNames(dir, flags2);
   } else if (command2 === "quota") {
@@ -3870,7 +4588,10 @@ async function runCommand2(command2, flags2) {
     if (!put.ok) process.exitCode = 1;
   } else if (command2 === "flush") {
     const live = await transport(dir);
-    console.log(live ? JSON.stringify(await flush(dir, live, Date.now())) : "not signed in: rows stay in the spool");
+    const deps = { dataDir: dir, transport: live, now: Date.now, routing: true };
+    const route = live ? await currentRoute(deps) : null;
+    if (route) await refileHeld(deps, key).catch(() => void 0);
+    console.log(live ? JSON.stringify(await flush(dir, live, Date.now(), { route })) : "not signed in: rows stay in the spool");
   } else {
     console.log("usage: helper hook | connect <url> [--no-browser] | disconnect | pause [--repo] | resume [--repo] | never-send add|remove|mode|list | names [add|remove <name>] | status | quota [--now] | statusline | flush | artifacts [--session <id>] [--retired] [--open] | sweep [--now] [--dry-run] [--hosts a,b] | clean-harness [--apply] | decide --preset <name> --state-file <input.json> [--caller <label>] [--runner] | connect <url> --decisions | put <file> <upload link> | raise --title <words> [--kind] [--project] [--fingerprint] | raise connect <url> | runner --once|--loop [--execute claude|codex|opencode|custom] | runner connect <url>");
     process.exitCode = 2;

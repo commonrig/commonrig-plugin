@@ -1,7 +1,7 @@
 {
   "name": "commonrig",
   "displayName": "CommonRig",
-  "version": "0.25.7",
+  "version": "0.26.0",
   "description": "Connects Claude Code to CommonRig and captures typed prompts and final replies, masked on your machine first.",
   "author": { "name": "CommonRig" },
   "userConfig": {
@@ -9,7 +9,7 @@
       "type": "string",
       "title": "CommonRig MCP address",
       "description": "Where the tools connect. Leave it as it is: one sign-in reaches every workspace you tick. A workspace's own address, ending in /w/<workspace>/mcp, still works.",
-      "default": "https://dev.commonrig.com/mcp"
+      "default": "https://app.commonrig.com/mcp"
     }
   }
 }
