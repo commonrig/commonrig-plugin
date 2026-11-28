@@ -1,9 +1,9 @@
 {
   "name": "commonrig",
-  "version": "0.26.0",
+  "version": "0.26.1",
   "bundle": "helper.bundle.mjs",
   "files": {
     "helper.mjs": "ce1b4e1ebf835592519468edb92d90e06fc167a743d79ebcebc9505b9e8c1829",
-    "helper.bundle.mjs": "7e12c7728588586bd45f732cb8732f38bd9e27dd253cc96ecd8d224fc57c3cdb"
+    "helper.bundle.mjs": "a14bc73db4ae49d434fd3a246f056b052e8617f02c7077050edaf87b2ffabfe1"
   }
 }

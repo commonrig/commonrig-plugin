@@ -1230,11 +1230,17 @@ function dropBlocks(text, tags) {
   if (!cuts.length) return text;
   let out = "";
   let at = 0;
+  const join20 = (next) => {
+    const gap = (/\s*$/.exec(out)?.[0] ?? "") + (/^\s*/.exec(next)?.[0] ?? "");
+    const breaks = gap.split("\n").length - 1;
+    out += (at > 0 && out.trim() && next.trim() ? "\n".repeat(Math.max(0, 2 - breaks)) : "") + next;
+  };
   for (const [from, to] of cuts) {
-    out += text.slice(at, from);
+    join20(text.slice(at, from));
     at = to;
   }
-  return trimBlankEdges(out + text.slice(at));
+  join20(text.slice(at));
+  return trimBlankEdges(out);
 }
 function stripHarness(raw) {
   const quiet = dropBlocks(raw, NOTICE_TAGS);
@@ -2137,27 +2143,157 @@ function rowText(parts, dest) {
   }
   return out.join("\n\n");
 }
-var REVERSAL = new RegExp(
-  [
-    "\\b\\w+n't\\b",
-    // Negative contractions written without the apostrophe, as filing's TURNS_IT reads them
-    "\\b(?:do|does|did|is|are|was|were|has|have|had|ca|wo|should|would|could|must|need|might|ai|dare)nt\\b",
-    "\\b(?:not|never|no|nope|nein|nicht|cannot|do\\s+not|stop|wrong|hate|bad|instead|rather\\s+than|avoid|reject|example|examples|unless|except|wait|hold\\s+off|scratch|forget|ignore|cancel|later|skip|pause|if|hypothetically|for\\s+instance|said|wrote)\\b",
-    // The cut check's list as of lane/cut-check a9407bd2 (ITM-7804), in full
-    "\\b(?:actually|never\\s*mind|nvm|scrap|scratch\\s+that|undo|take\\s+(?:that|it)\\s+back|ignore\\s+(?:that|this|it)|drop\\s+(?:that|it)|disregard|on\\s+second\\s+thoughts?|second\\s+thoughts|changed\\s+my\\s+mind|not\\s+yet|hold\\s+on|defer|postpone|put\\s+off|someday|eventually|tomorrow|next\\s+(?:week|month|sprint|year)|only|after|once|kidding|joking|provided|assuming|until|unless|however|though|although|maybe|perhaps|not\\s+sure|don.?t\\s+bother|no\\s+need|when|before|first|for\\s+now|rejected|parked|out\\s+of\\s+scope|done)\\b",
-    "\\be\\.g\\.",
-    "\\bi\\.e\\."
-  ].join("|"),
-  "i"
-);
+var REVERSAL_WORDS = [
+  // Negative contractions, with the apostrophe and without
+  "don't",
+  "dont",
+  "doesn't",
+  "doesnt",
+  "didn't",
+  "didnt",
+  "isn't",
+  "isnt",
+  "aren't",
+  "arent",
+  "wasn't",
+  "wasnt",
+  "weren't",
+  "werent",
+  "hasn't",
+  "hasnt",
+  "haven't",
+  "havent",
+  "hadn't",
+  "hadnt",
+  "can't",
+  "cant",
+  "won't",
+  "wont",
+  "shouldn't",
+  "shouldnt",
+  "wouldn't",
+  "wouldnt",
+  "couldn't",
+  "couldnt",
+  "mustn't",
+  "mustnt",
+  "needn't",
+  "neednt",
+  "mightn't",
+  "mightnt",
+  "ain't",
+  "aint",
+  "daren't",
+  "darent",
+  "mayn't",
+  "maynt",
+  "oughtn't",
+  "oughtnt",
+  "shan't",
+  "shant",
+  "not",
+  "never",
+  "no",
+  "nope",
+  "nein",
+  "nicht",
+  "cannot",
+  "do not",
+  "stop",
+  "wrong",
+  "hate",
+  "bad",
+  "instead",
+  "rather than",
+  "avoid",
+  "reject",
+  "example",
+  "examples",
+  "unless",
+  "except",
+  "wait",
+  "hold off",
+  "scratch",
+  "forget",
+  "ignore",
+  "cancel",
+  "later",
+  "skip",
+  "pause",
+  "if",
+  "hypothetically",
+  "for instance",
+  "said",
+  "wrote",
+  // The cut check's list as of lane/cut-check a9407bd2 (ITM-7804), in full
+  "actually",
+  "never mind",
+  "nevermind",
+  "nvm",
+  "scrap",
+  "scratch that",
+  "undo",
+  "take that back",
+  "take it back",
+  "ignore that",
+  "ignore this",
+  "ignore it",
+  "drop that",
+  "drop it",
+  "disregard",
+  "on second thought",
+  "on second thoughts",
+  "second thoughts",
+  "changed my mind",
+  "not yet",
+  "hold on",
+  "defer",
+  "postpone",
+  "put off",
+  "someday",
+  "eventually",
+  "tomorrow",
+  "next week",
+  "next month",
+  "next sprint",
+  "next year",
+  "only",
+  "after",
+  "once",
+  "kidding",
+  "joking",
+  "provided",
+  "assuming",
+  "until",
+  "however",
+  "though",
+  "although",
+  "maybe",
+  "perhaps",
+  "not sure",
+  "don't bother",
+  "dont bother",
+  "no need",
+  "when",
+  "before",
+  "first",
+  "for now",
+  "rejected",
+  "parked",
+  "out of scope",
+  "done",
+  "e.g.",
+  "i.e."
+];
+var REVERSAL = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${REVERSAL_WORDS.map((word) => word.replace(/\./g, "\\.")).join("|")})(?![\\p{L}\\p{N}_])`, "u");
 var straight = (text) => text.replace(/[‘’‛′ʼ＇`]/g, "'");
 var LEAD_IN = new RegExp(`(?::|\\.\\.\\.|${String.fromCharCode(8230)})\\s*$`);
 function reversalIn(text) {
   const clean = straight(text).trim();
-  return Boolean(clean) && (REVERSAL.test(clean) || /\?\s*$/.test(clean) || clean.split(/\r\n|[\r\n\p{Zl}\p{Zp}\x85]/u).some((line) => LEAD_IN.test(line.trim())));
+  return Boolean(clean) && (REVERSAL.test(clean.toLowerCase().replace(/\s+/g, " ")) || /\?\s*$/.test(clean) || clean.split(/\r\n|[\r\n\p{Zl}\p{Zp}\x85]/u).some((line) => LEAD_IN.test(line.trim())));
 }
 function restReverses(parts, dest) {
-  return parts.some((part) => part.dest !== dest && sentencesOf(part.text).some(reversalIn));
+  return parts.some((part) => part.dest !== dest && (reversalIn(part.text) || sentencesOf(part.text).some(reversalIn)));
 }
 
 // src/route.ts
