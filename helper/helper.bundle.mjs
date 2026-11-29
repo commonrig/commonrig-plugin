@@ -601,7 +601,7 @@ function cleanRemote(raw) {
 }
 
 // src/hook.ts
-import { mkdir as mkdir3, readdir as readdir3, readFile as readFile9, rm as rm6, stat as stat6, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir3, readdir as readdir4, readFile as readFile9, rm as rm6, stat as stat6, writeFile as writeFile2 } from "node:fs/promises";
 import { join as join10 } from "node:path";
 
 // src/capture.ts
@@ -2386,7 +2386,7 @@ function destinationFor(route, cwd, remote, normalise) {
 
 // src/instructions-cache.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir2, readFile as readFile8, rm as rm5 } from "node:fs/promises";
+import { lstat, mkdir as mkdir2, readdir as readdir3, readFile as readFile8, rm as rm5 } from "node:fs/promises";
 import { join as join9 } from "node:path";
 var HOOK_ROOM = 9900;
 var SESSION_ROOM = 500;
@@ -2405,6 +2405,34 @@ var CONTEXT_ROOM = PARTS * PART_ROOM;
 var BLOCK = /\n\[instructions\]\n([\s\S]*?)\n\[\/instructions\]/;
 var KEY2 = /^p?\d{1,15}:\d{1,9}(?:,\d{1,15}:\d{1,9}){0,20}$/;
 var POINTER = /^(?:Unchanged since|Not yet given|The same as the copy)/;
+var PERSON_HEAD = "your person's own (their Home): ";
+var whoseOf = (head) => head.replace(/^## [^,]*, /, "");
+var headAt = (lines, index, num2, version, person) => lines[index - 1] === "" && new RegExp(`^## [A-Z][A-Z0-9]*-${num2} v${version}, `).test(lines[index]) && whoseOf(lines[index]).startsWith(PERSON_HEAD) === person;
+var SHORT = /^(?:Cut at \d+ of \d+ characters: |Not shown here \()/;
+function ownLayers(block, key) {
+  const lines = block.split("\n");
+  const elements = key.split(",");
+  const heads = [];
+  for (const element of elements) {
+    const [num2, version] = element.replace(/^p/, "").split(":");
+    const found = lines.flatMap((_, index) => headAt(lines, index, num2, version, element.startsWith("p")) ? [index] : []);
+    if (found.length !== 1 || found[0] <= (heads.at(-1) ?? 0)) return null;
+    heads.push(found[0]);
+  }
+  const kept = [];
+  const out = lines.slice(0, heads[0] - 1);
+  for (const [at, element] of elements.entries()) {
+    const head = heads[at];
+    const whose = whoseOf(lines[head]);
+    if (!element.startsWith("p") && !whose.startsWith("workspace: ") && !whose.startsWith("project ")) return null;
+    if (whose.startsWith("project ")) continue;
+    const layer = lines.slice(head - 1, at + 1 < heads.length ? heads[at + 1] - 1 : lines.length);
+    if (layer.some((line) => SHORT.test(line))) continue;
+    kept.push(element);
+    out.push(...layer);
+  }
+  return { key: kept.join(","), block: out.join("\n") };
+}
 var MARK_WAIT_MS = 3e3;
 async function signedInAs(dataDir2) {
   const held = await readCredentials(dataDir2).catch(() => null);
@@ -2412,13 +2440,14 @@ async function signedInAs(dataDir2) {
   return createHash2("sha256").update(`${held.url}
 ${held.client_id}`).digest("hex").slice(0, 32);
 }
-var folderKey2 = (cwd, owner) => {
+var folderKey2 = (cwd, owner, dest) => {
   let path = cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   if (/^[a-z]:\//i.test(path)) path = path.toLowerCase();
   return createHash2("sha256").update(`${owner}
+${dest}
 ${path}`).digest("hex");
 };
-var fileFor = (dataDir2, cwd, owner) => join9(dataDir2, "instructions", `${folderKey2(cwd, owner)}.json`);
+var fileFor = (dataDir2, cwd, owner, dest) => join9(dataDir2, "instructions", `${folderKey2(cwd, owner, dest ?? "")}.w1.json`);
 function replyText(response) {
   if (typeof response === "string") return response;
   const list = Array.isArray(response) ? response : typeof response === "object" && response !== null && Array.isArray(response.content) ? response.content : null;
@@ -2445,25 +2474,37 @@ async function noteServed(dataDir2, cwd, response, now, dest) {
   if (!served) return;
   const owner = await signedInAs(dataDir2);
   if (!owner) return;
-  const file = fileFor(dataDir2, cwd, owner);
+  const file = fileFor(dataDir2, cwd, owner, dest);
   if (!served.key) {
-    if (served.started) await rm5(file, { force: true });
+    if (served.started && await ownFolder(dataDir2)) await rm5(file, { force: true });
     return;
   }
   if (!served.block) return;
+  const own = ownLayers(served.block, served.key);
+  if (!own?.key) {
+    if (await ownFolder(dataDir2)) await rm5(file, { force: true });
+    return;
+  }
   await mkdir2(join9(dataDir2, "instructions"), { recursive: true, mode: 448 });
-  await writeAtomic(file, JSON.stringify({ key: served.key, block: served.block, at: now, owner, ...dest ? { dest } : {} }));
+  await writeAtomic(file, JSON.stringify({ key: own.key, block: own.block, at: now, owner, ...dest ? { dest } : {} }));
+}
+var ownFolder = async (dataDir2) => (await lstat(join9(dataDir2, "instructions")).catch(() => null))?.isDirectory() === true;
+var OLD_COPY = /^[0-9a-f]{64}\.json$/;
+async function sweepCopies(dataDir2) {
+  const folder = join9(dataDir2, "instructions");
+  if (!await ownFolder(dataDir2)) return;
+  for (const name of (await readdir3(folder)).filter((one2) => OLD_COPY.test(one2))) await rm5(join9(folder, name), { force: true }).catch(() => void 0);
 }
 async function cachedFor(dataDir2, cwd, dest) {
   if (!cwd || dest === null) return null;
-  const found = await cachedRaw(dataDir2, cwd);
-  return found && (dest === void 0 || found.dest === dest) ? found : null;
+  const found = await cachedRaw(dataDir2, cwd, dest);
+  return found && found.dest === dest ? found : null;
 }
-async function cachedRaw(dataDir2, cwd) {
+async function cachedRaw(dataDir2, cwd, dest) {
   const owner = await signedInAs(dataDir2);
   if (!owner) return null;
   try {
-    const raw = JSON.parse(await readFile8(fileFor(dataDir2, cwd, owner), "utf8"));
+    const raw = JSON.parse(await readFile8(fileFor(dataDir2, cwd, owner, dest), "utf8"));
     return raw.owner === owner && typeof raw.key === "string" && KEY2.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
   } catch {
     return null;
@@ -2496,7 +2537,7 @@ function cachedContext(cached, dataDir2, cwd, part) {
   const whole2 = fits(cached.block);
   const parts = splitBlock(cached.block).slice(0, PARTS);
   const day = new Date(cached.at).toISOString().slice(0, 10);
-  const lead = leadText(day, whole2 ? null : fileFor(dataDir2, cwd, cached.owner));
+  const lead = leadText(day, whole2 ? null : fileFor(dataDir2, cwd, cached.owner, cached.dest));
   if (part === void 0) return { text: `${lead}
 ${fenced(parts.join("\n"))}`, whole: whole2, parts: 1 };
   const share = parts[part - 1];
@@ -2569,7 +2610,7 @@ async function pruneSessions(dir, now) {
   if (Number.isFinite(last) && last <= now && now - last < PRUNE_EVERY_MS) return;
   await writeAtomic(mark, String(now));
   const folder = join10(dir, "sessions");
-  for (const name of await readdir3(folder)) {
+  for (const name of await readdir4(folder)) {
     const file = join10(folder, name);
     const modified = await stat6(file).then((info) => info.mtimeMs, () => now);
     if (now - modified > SESSION_MAX_AGE_MS) await rm6(file, { force: true }).catch(() => void 0);
@@ -2858,7 +2899,7 @@ function sessionStartFallback(input) {
   return sessionContext(session, str2(input.source));
 }
 function sessionContext(session, source, instructions = null) {
-  const compacted = source === "compact" ? " Your context was just compacted: call summary with your handle for your claimed item, its request and its criteria. If the handle is gone, call start with that client_session." : "";
+  const compacted = source === "compact" ? " Your context was just compacted: call summary with your handle and instructions true for your claimed item, its request, its criteria and your instructions whole, the project's among them. If the handle is gone, call start with that client_session." : "";
   return JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "SessionStart",
@@ -2954,7 +2995,6 @@ async function laterPart(dataDir2, session, cwd, part, wait, dest) {
 }
 async function folderDest(cwd, deps) {
   if (!deps.routing) return void 0;
-  if (await readRoute(deps.dataDir).catch(() => null) === null) return void 0;
   const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
   if (!route) return null;
   const remote = await Promise.race([
@@ -2975,6 +3015,16 @@ async function servedDest(input, session, cwd, deps) {
   const named = (tool && typeof tool === "object" ? str2(tool.in_workspace) : null) ?? state.dest ?? route?.here ?? null;
   return named === byFolder ? named : null;
 }
+async function copyAt(input, state, routed, deps) {
+  if (!deps.routing || !state.instructionsDest) return { held: deps.routing ? null : state.instructions ?? null, warn: null };
+  const tool = input.tool_input ?? {};
+  const named = (str2(tool.in_workspace) ?? routed.in_workspace)?.trim().toLowerCase();
+  const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
+  const slug = named && route ? route.places.find((place) => place.slug.toLowerCase() === named || place.name.toLowerCase() === named)?.slug ?? (named === "home" ? route.here : null) : null;
+  if (slug === state.instructionsDest) return { held: state.instructions ?? null, warn: null };
+  const from = route?.places.find((place) => place.slug === state.instructionsDest)?.name ?? state.instructionsDest;
+  return { held: null, warn: `The CommonRig instructions given at this session's start are workspace ${from}'s, and this start is not in it. Follow the instructions this start sends instead, and don't copy the earlier ones into any record here.` };
+}
 async function handleHook(input, deps) {
   const session = str2(input.session_id);
   const event = str2(input.hook_event_name);
@@ -2982,7 +3032,11 @@ async function handleHook(input, deps) {
     if (!session || !SESSION_ID.test(session) || !START_TOOL.test(str2(input.tool_name) ?? "")) return null;
     const state = await readSession(deps.dataDir, session).catch(() => ({}));
     const routed = deps.routing ? await routedInTime(input, deps) : {};
-    return startInput(input, session, state.instructions ?? null, await placeInTime(input, deps), routed);
+    const copy = await copyAt(input, state, routed, deps);
+    const out = startInput(input, session, copy.held, await placeInTime(input, deps), routed);
+    if (!out || !copy.warn) return out;
+    const said2 = JSON.parse(out);
+    return JSON.stringify({ hookSpecificOutput: { ...said2.hookSpecificOutput, additionalContext: copy.warn } });
   }
   if (event === "PostToolUse") {
     const cwd = str2(input.cwd);
@@ -3003,10 +3057,11 @@ async function handleHook(input, deps) {
   if (event === "SessionStart") {
     const model = shaped(input.model, MODEL2);
     const cwd = str2(input.cwd);
+    await sweepCopies(deps.dataDir).catch(() => void 0);
     const cached = cwd ? await cachedFor(deps.dataDir, cwd, await folderDest(cwd, deps)).catch(() => null) : null;
     const held = injectedKey(cached);
     const state = await readSession(deps.dataDir, session).catch(() => ({}));
-    await writeSession(deps.dataDir, session, { ...state, ...model ? { model } : {}, instructions: held ?? void 0, copy: cached?.key }).catch(() => void 0);
+    await writeSession(deps.dataDir, session, { ...state, ...model ? { model } : {}, instructions: held ?? void 0, instructionsDest: cached?.dest, copy: cached?.key }).catch(() => void 0);
     await pruneSessions(deps.dataDir, deps.now()).catch(() => void 0);
     return sessionContext(session, str2(input.source), cached && cwd ? cachedContext(cached, deps.dataDir, cwd, deps.part).text : null);
   }
@@ -3885,7 +3940,7 @@ async function handleTrack(mode, input, deps) {
 
 // src/sweep.ts
 import { execFile as execFile5, spawn as spawn3 } from "node:child_process";
-import { lstat, opendir, readFile as readFile17, realpath as realpath2, rm as rm9, rmdir, unlink, writeFile as writeFile6 } from "node:fs/promises";
+import { lstat as lstat2, opendir, readFile as readFile17, realpath as realpath2, rm as rm9, rmdir, unlink, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname2 } from "node:os";
 import { join as join17, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
@@ -3985,7 +4040,7 @@ async function dropLinks(root) {
 var stays = (reason) => ({ stamp: { stays: reason } });
 async function checkRow(row, deps) {
   const { platform, cwd, home, git: git2 } = deps;
-  const info = await lstat(row.path).catch((error) => error.code === "ENOENT" || error.code === "ENOTDIR" ? "gone" : null);
+  const info = await lstat2(row.path).catch((error) => error.code === "ENOENT" || error.code === "ENOTDIR" ? "gone" : null);
   if (info === "gone") return { stamp: { outcome: "already gone" } };
   if (info === null) return { skip: true };
   if (row.verdict === "stays") return stays(row.stays ?? "kept");
@@ -3996,7 +4051,7 @@ async function checkRow(row, deps) {
   if (within(home, row.path, platform)) return stays("holds the home folder");
   if (row.check === "clean-merged" && row.kind === "worktree") return checkWorktree(row.path, platform, git2);
   if (!SWEEP_PLAIN_KINDS.includes(row.kind) || row.check) return stays(`${row.kind}: remove by hand`);
-  const holdsGit = await lstat(join17(row.path, ".git")).then(() => true, () => false);
+  const holdsGit = await lstat2(join17(row.path, ".git")).then(() => true, () => false);
   if (holdsGit) return stays("holds a git checkout");
   return {
     act: async () => {
