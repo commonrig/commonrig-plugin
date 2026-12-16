@@ -2619,8 +2619,21 @@ var read2 = async (path) => {
 };
 var accountLabel = (env = process.env) => (env.COMMONRIG_QUOTA_ACCOUNT ?? "").replace(/[^\w .-]/g, "").slice(0, 40) || "main";
 function statuslineSetting(shim, platform = process.platform) {
-  const word = (text) => `"${(platform === "win32" ? text.replace(/\\/g, "/") : text).replace(/(["$`\\])/g, "\\$1")}"`;
-  return JSON.stringify({ statusLine: { type: "command", command: `node ${word(shim)} statusline` } }, null, 2);
+  const posix2 = (text) => `"${text.replace(/(["$`\\])/g, "\\$1")}"`;
+  const windows = (text) => {
+    const path = text.replace(/\\/g, "/");
+    if (!/[$`\u201C-\u201E]/.test(path)) return `"${path}"`;
+    return /['\u2018-\u201B]/.test(path) ? null : `'${path}'`;
+  };
+  const word = platform === "win32" ? windows(shim) : posix2(shim);
+  if (word === null) return null;
+  return JSON.stringify({ statusLine: { type: "command", command: `node ${word} statusline` } }, null, 2);
+}
+async function statuslineFor(shim, write2, platform = process.platform) {
+  const setting = statuslineSetting(shim, platform);
+  if (setting === null) return null;
+  await write2();
+  return setting;
 }
 var left = (value) => typeof value === "number" ? `${Math.round(value)}%` : "?";
 async function recordStatusline(dir, raw, now, env = process.env) {
@@ -5876,14 +5889,27 @@ function launcherDataDir(launcher) {
   const marketplace = parts[n - 5];
   const plugin = parts[n - 4];
   if (!/^[\w.-]+$/.test(marketplace) || !/^[\w.-]+$/.test(plugin)) return null;
-  return join23(parts.slice(0, n - 7).join(sep3) || sep3, "plugins", "data", `${plugin}-${marketplace}`);
+  const id = `${plugin}@${marketplace}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  return join23(parts.slice(0, n - 7).join(sep3) || sep3, "plugins", "data", id);
+}
+function legacyLauncherDataDir(launcher) {
+  const current = launcherDataDir(launcher);
+  if (!current) return null;
+  const parts = resolve6(launcher).split(/[\\/]/);
+  const n = parts.length;
+  const old = join23(dirname5(current), `${parts[n - 4]}-${parts[n - 5]}`);
+  return old === current ? null : old;
 }
 function findDataDir(args) {
   const exists = args.exists ?? existsSync;
   const given = args.env.CLAUDE_PLUGIN_DATA;
   if (given) return { dir: given, from: "env" };
   const fromLauncher = launcherDataDir(args.launcher);
-  if (fromLauncher) return { dir: fromLauncher, from: "launcher" };
+  if (fromLauncher) {
+    const legacy = legacyLauncherDataDir(args.launcher);
+    const dir = legacy && !exists(fromLauncher) && exists(legacy) ? legacy : fromLauncher;
+    return { dir, from: "launcher" };
+  }
   const config = args.env.CLAUDE_CONFIG_DIR || join23(args.home, ".claude");
   const profile = join23(config, "plugins", "data", PLUGIN_DATA_NAME);
   if (exists(profile)) return { dir: profile, from: "config" };
@@ -6391,10 +6417,15 @@ async function runQuota(flags2) {
       process.exitCode = 2;
       return;
     }
-    await writeShim(dir, launcher);
+    const setting = await statuslineFor(join24(dir, SHIM_FILE), () => writeShim(dir, launcher));
+    if (setting === null) {
+      console.log(`the data folder ${dir} holds a ' (or a curly quote) as well as a $, a backtick or a curly double quote, which no status line command quotes alike for Git Bash and PowerShell: set CLAUDE_PLUGIN_DATA to a plainer folder, or write the statusLine setting by hand`);
+      process.exitCode = 2;
+      return;
+    }
     if (!held?.refresh_token) console.log("not signed in yet: run connect first, or this line has no sign-in to post with");
     console.log(`Add this to settings.json in this Claude Code profile's folder (merge it in if a statusLine is there):
-${statuslineSetting(join24(dir, SHIM_FILE))}`);
+${setting}`);
     return;
   }
   if (!held?.refresh_token) {
