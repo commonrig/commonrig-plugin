@@ -2,7 +2,7 @@
 description: Place or drop CommonRig capture rows held on this machine, the parts it could not place with confidence
 allowed-tools: Bash
 ---
-Held rows are words your helper kept on this machine because it could not tell which of your workspaces they belong to, or the workspace they belong to is not ticked in its capture reach. They are never sent until you place them, and unplaced ones go after 14 days.
+Held rows are words your helper kept on this machine because it could not tell which of your workspaces they belong to, or the workspace they belong to is not ticked in its capture reach. They are never sent until you place them, and stay on this machine until you place or drop them.
 
 With no arguments, run this and report the output. It lists numbers, reasons and sizes only, never the words, so nothing held reaches this session:
 

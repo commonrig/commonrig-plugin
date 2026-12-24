@@ -28,11 +28,21 @@ async function token(path) {
     }
   }
 }
+async function renameRetry(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (attempt >= 5 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+    }
+  }
+}
 async function release(path, owner) {
   if (await token(path) !== owner) return false;
   const moved = `${path}.${randomUUID()}`;
   try {
-    await rename(path, moved);
+    await renameRetry(path, moved);
     const ours = await token(moved) === owner;
     if (!ours) await link(moved, path);
     await rm(moved, { force: true, maxRetries: 5, retryDelay: 20 });
@@ -68,34 +78,10 @@ async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, p
 
 // src/pause.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { readFile as readFile2, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-var SERVER_PAUSE_MS = 5 * 6e4;
-async function renameWithRetry(from, to, allowed) {
-  for (let attempt = 0; ; attempt += 1) {
-    if (allowed && !await allowed()) return false;
-    try {
-      await rename2(from, to);
-      return true;
-    } catch (error) {
-      if (attempt >= 7 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
-    }
-  }
-}
-async function writeAtomic(file, text, allowed) {
-  const temp = `${file}.${randomUUID2()}.tmp`;
-  await writeFile2(temp, text, { mode: 384 });
-  let written = false;
-  try {
-    written = await renameWithRetry(temp, file, allowed);
-    if (allowed) return written;
-  } finally {
-    if (!written) await rm2(temp, { force: true });
-  }
-}
+import { readdir as readdir2, readFile as readFile3, rename as rename3, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
 
 // src/spool.ts
-import { appendFile, readdir, readFile as readFile3, rename as rename3, rm as rm3, stat as stat2, utimes } from "node:fs/promises";
+import { appendFile, readdir, readFile as readFile2, rename as rename2, rm as rm2, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { join } from "node:path";
 
 // ../domain/src/claims.ts
@@ -1125,7 +1111,7 @@ var STALE_CLAIM_MS = 5 * 6e4;
 var USAGE_BATCH_BYTES = 512 * 1024;
 var SPOOL = "spool.jsonl";
 var LOCK = "spool.lock";
-var HELD_MAX_MS = 14 * 24 * 60 * 6e4;
+var HELD_ROLL_BYTES = 1024 * 1024;
 var LOCK_WAIT_MS = 15;
 async function append(dir, entries) {
   const write = () => appendFile(join(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
@@ -1138,6 +1124,37 @@ async function recordDrop(dir, reason, count = 1) {
   if (size >= DROP_MAX_BYTES) return;
   await append(dir, [{ drop: reason, count }]);
 }
+var HELD_LEFT_MS = 10 * 6e4;
+var HELD_SENT_MS = 28 * 24 * 60 * 6e4;
+var HELD_RETRY_MS = 60 * 6e4;
+
+// src/pause.ts
+var SERVER_PAUSE_MS = 5 * 6e4;
+async function renameWithRetry(from, to, allowed) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (allowed && !await allowed()) return false;
+    try {
+      await rename3(from, to);
+      return true;
+    } catch (error) {
+      if (attempt >= 7 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+    }
+  }
+}
+async function writeAtomic(file, text, allowed) {
+  const temp = `${file}.${randomUUID2()}.tmp`;
+  await writeFile3(temp, text, { mode: 384 });
+  let written = false;
+  try {
+    written = await renameWithRetry(temp, file, allowed);
+    if (allowed) return written;
+  } finally {
+    if (!written) await rm3(temp, { force: true });
+  }
+}
+var FOLDED_KEEP_MS = 10 * 6e4;
+var BAD_AFTER_MS = 7 * 864e5;
 
 // src/auth.ts
 var FILE = "credentials.json";
@@ -1175,7 +1192,7 @@ async function accessToken(dir, now, fetcher = fetch) {
   return withLock(join2(dir, LOCK2), now, async (owns) => {
     const saveRefresh = async (next) => {
       const written = await writeAtomic(join2(dir, FILE), JSON.stringify(next), owns);
-      if (!written) await recordDrop(dir, "session_busy").catch(() => void 0);
+      if (!written) await recordDrop(dir, "auth_busy").catch(() => void 0);
       return written;
     };
     const current = await readCredentials(dir);
@@ -1462,7 +1479,7 @@ async function inHookScope(cwd, roots, lookup = gitTop) {
 var flagValues = (flags2, name) => flags2.flatMap((flag, index) => flag === name && flags2[index + 1] ? [flags2[index + 1]] : []);
 
 // src/guard.ts
-import { appendFile as appendFile2, readFile as readFile5, rename as rename4, rm as rm5, stat as stat3, writeFile as writeFile3 } from "node:fs/promises";
+import { appendFile as appendFile2, readFile as readFile5, rename as rename4, rm as rm5, stat as stat3, writeFile as writeFile4 } from "node:fs/promises";
 import { join as join3 } from "node:path";
 var COPY = "rules.json";
 var STRICT = "strict";
@@ -1504,7 +1521,7 @@ async function saveCopy(dir, rules, at) {
   else await rm5(join3(dir, STRICT), { force: true });
 }
 var switchedOff = (dir) => stat3(join3(dir, OFF)).then(() => true, () => false);
-var setOff = (dir, off) => off ? writeFile3(join3(dir, OFF), "1", { mode: 384 }) : rm5(join3(dir, OFF), { force: true });
+var setOff = (dir, off) => off ? writeFile4(join3(dir, OFF), "1", { mode: 384 }) : rm5(join3(dir, OFF), { force: true });
 var callOf = (input) => {
   const args = input.tool_input ?? {};
   const path = args.file_path ?? args.notebook_path;
@@ -1559,7 +1576,7 @@ var sentEvents = (dir) => rm5(join3(dir, SENDING), { force: true });
 async function refreshDue(dir, now) {
   const tried = await stat3(join3(dir, TRIED)).then((info) => info.mtimeMs, () => 0);
   if (now - tried < REFRESH_MS) return false;
-  await writeFile3(join3(dir, TRIED), "", { mode: 384 });
+  await writeFile4(join3(dir, TRIED), "", { mode: 384 });
   return true;
 }
 var ENV_WORD = String.raw`CLAUDE_PLUGIN_(?:DATA|OPTION_WORKSPACE_URL)=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+`;

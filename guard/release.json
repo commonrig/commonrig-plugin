@@ -1,9 +1,9 @@
 {
   "name": "commonrig-guard",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "bundle": "guard.bundle.mjs",
   "files": {
     "guard.mjs": "a3c6a8d0006d47f4dd7bed93370c9c158521faba3fa02f461c4b3ccd4a7a293f",
-    "guard.bundle.mjs": "8953db37a480e2ed340712221ec81219eeb88812e1e4749f79222bdafe6d95bf"
+    "guard.bundle.mjs": "3a627f7f630f8ccef1bba70af9473f1835b4e835c29b6078ee6df063450078eb"
   }
 }

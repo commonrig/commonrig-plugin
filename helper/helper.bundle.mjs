@@ -1,11 +1,29 @@
 // src/cli.ts
-import { spawn as spawn4 } from "node:child_process";
+import { spawn as spawn5 } from "node:child_process";
+
+// src/detach.ts
+import { spawn } from "node:child_process";
+function runDetached(dir, command2, deps = {}) {
+  const script = deps.script ?? process.argv[1];
+  if (!script) return false;
+  try {
+    const child = (deps.spawnFn ?? spawn)(deps.execPath ?? process.execPath, [script, command2], { stdio: "ignore", detached: true, windowsHide: true, env: { ...deps.env ?? process.env, CLAUDE_PLUGIN_DATA: dir } });
+    child.on("error", () => void 0);
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+var flushDetached = (dir, deps = {}) => runDetached(dir, "flush", deps);
+
+// src/cli.ts
 import { homedir as homedir6, hostname as hostname3, userInfo } from "node:os";
 import { join as join24 } from "node:path";
 import { createInterface as createInterface2 } from "node:readline";
 
 // src/auth.ts
-import { createHash, randomBytes } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile as readFile6, rm as rm4 } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -27,11 +45,21 @@ async function token(path) {
     }
   }
 }
+async function renameRetry(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (attempt >= 5 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
+      await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
+    }
+  }
+}
 async function release(path, owner) {
   if (await token(path) !== owner) return false;
   const moved = `${path}.${randomUUID()}`;
   try {
-    await rename(path, moved);
+    await renameRetry(path, moved);
     const ours = await token(moved) === owner;
     if (!ours) await link(moved, path);
     await rm(moved, { force: true, maxRetries: 5, retryDelay: 20 });
@@ -66,124 +94,14 @@ async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, p
 }
 
 // src/pause.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { readFile as readFile2, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { join } from "node:path";
-var empty = () => ({ all: false, keys: [], serverUntil: 0, liveUntil: 0 });
-var SERVER_PAUSE_MS = 5 * 6e4;
-async function readRaw(file) {
-  try {
-    const parsed = JSON.parse(await readFile2(file, "utf8"));
-    if (typeof parsed !== "object" || !parsed) throw new Error("bad pause file");
-    return { pause: { ...empty(), ...parsed }, missing: false };
-  } catch (error) {
-    return { pause: null, missing: error.code === "ENOENT" };
-  }
-}
-async function read(dir) {
-  const { pause, missing } = await readRaw(join(dir, "pause.json"));
-  return pause ?? (missing ? empty() : { ...empty(), all: true });
-}
-async function readForChange(dir) {
-  const { pause, missing } = await readRaw(join(dir, "pause.json"));
-  if (pause) return pause;
-  if (missing) return empty();
-  const last = (await readRaw(join(dir, "pause.json.bak"))).pause;
-  return { ...empty(), keys: last?.keys ?? [], spans: last?.spans ?? [], all: true };
-}
-async function renameWithRetry(from, to, allowed) {
-  for (let attempt = 0; ; attempt += 1) {
-    if (allowed && !await allowed()) return false;
-    try {
-      await rename2(from, to);
-      return true;
-    } catch (error) {
-      if (attempt >= 7 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
-      await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
-    }
-  }
-}
-async function writeAtomic(file, text, allowed) {
-  const temp = `${file}.${randomUUID2()}.tmp`;
-  await writeFile2(temp, text, { mode: 384 });
-  let written = false;
-  try {
-    written = await renameWithRetry(temp, file, allowed);
-    if (allowed) return written;
-  } finally {
-    if (!written) await rm2(temp, { force: true });
-  }
-}
-var LOCK = "pause.lock";
-var write = async (dir, value) => {
-  await writeAtomic(join(dir, "pause.json"), JSON.stringify(value));
-  await writeAtomic(join(dir, "pause.json.bak"), JSON.stringify(value)).catch(() => void 0);
-};
-async function change(dir, edit) {
-  const go = async () => write(dir, edit(await readForChange(dir)));
-  if (await withLock(join(dir, LOCK), Date.now(), async () => (await go(), true)) === null) await go();
-}
-async function isPaused(dir, pauseKeys, now) {
-  const pause = await read(dir);
-  return pause.all || pause.serverUntil > now || pause.keys.some((key) => pauseKeys.includes(key));
-}
-async function usageResume(dir, keys, now) {
-  const pause = await read(dir);
-  if (pause.all || pause.serverUntil > now || pause.keys.some((key) => keys.includes(key))) return null;
-  return Math.max(pause.serverUntil, pause.resumed?.["*"] ?? 0, ...keys.map((key) => pause.resumed?.[key] ?? 0));
-}
-var setPause = (dir, on, keys, now = Date.now()) => change(dir, (pause) => {
-  const spans2 = pause.spans ??= [];
-  for (const key of keys ?? [null]) {
-    const active = key === null ? pause.all : pause.keys.includes(key);
-    if (active === on) continue;
-    if (on) spans2.push({ key, since: now, until: null });
-    else {
-      const open = spans2.find((span) => span.key === key && span.until === null);
-      if (open) open.until = now;
-      else spans2.push({ key, since: 0, until: now });
-    }
-  }
-  if (!on) {
-    const at = now;
-    const resumed = Object.fromEntries(Object.entries(pause.resumed ?? {}).filter(([, when3]) => at - when3 < 30 * 864e5));
-    if (!keys && pause.all) resumed["*"] = at;
-    if (keys) {
-      for (const key of pause.keys) if (keys.includes(key)) resumed[key] = at;
-    }
-    pause.resumed = resumed;
-  }
-  if (!keys) return { ...pause, all: on };
-  return { ...pause, keys: on ? [.../* @__PURE__ */ new Set([...pause.keys, ...keys])] : pause.keys.filter((key) => !keys.includes(key)) };
-});
-async function pausedStarts(dir, keys) {
-  const pause = await read(dir);
-  const spans2 = (pause.spans ?? []).filter(({ key }) => key === null || keys.includes(key));
-  return (first2) => pause.all || pause.serverSince !== void 0 && (first2 === null || first2 >= pause.serverSince) || spans2.some(({ since, until }) => first2 === null || first2 >= since && (until === null || first2 < until));
-}
-var holdForServer = (dir, now) => change(dir, (pause) => ({ ...pause, serverUntil: now + SERVER_PAUSE_MS, serverSince: pause.serverSince ?? now }));
-async function resumeFromServer(dir, now) {
-  if ((await read(dir)).serverSince === void 0) return;
-  await change(dir, (pause) => {
-    if (pause.serverSince !== void 0 && now >= pause.serverUntil) {
-      (pause.spans ??= []).push({ key: null, since: pause.serverSince, until: now });
-      delete pause.serverSince;
-      pause.serverUntil = 0;
-    }
-    return pause;
-  });
-}
-var holdLiveForServer = (dir, now) => change(dir, (pause) => ({ ...pause, liveUntil: Math.max(pause.liveUntil, now + SERVER_PAUSE_MS) }));
-var liveHeldForServer = async (dir, now) => (await read(dir)).liveUntil > now;
-async function pauseState(dir, now) {
-  const pause = await read(dir);
-  return { all: pause.all, repos: pause.keys.length, server: pause.serverUntil > now };
-}
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { readdir as readdir2, readFile as readFile5, rename as rename3, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join4 } from "node:path";
 
 // src/spool.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { appendFile, readdir, readFile as readFile5, rename as rename3, rm as rm3, stat as stat2, utimes } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { createHash, randomUUID as randomUUID2 } from "node:crypto";
+import { appendFile, readdir, readFile as readFile4, rename as rename2, rm as rm2, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { join as join3 } from "node:path";
 
 // src/capture.ts
 import { createHmac as createHmac2 } from "node:crypto";
@@ -1126,17 +1044,17 @@ function dropReason(prompt, agentId, crons, key) {
 }
 
 // src/names.ts
-import { readFile as readFile4 } from "node:fs/promises";
-import { join as join3 } from "node:path";
-
-// src/never-send.ts
 import { readFile as readFile3 } from "node:fs/promises";
 import { join as join2 } from "node:path";
+
+// src/never-send.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { join } from "node:path";
 var NEVER_SEND_FILE = "never-send.json";
 var MAX_WORDS = 500;
 var MAX_WORD = 200;
 var WITHHELD = "[withheld]";
-var empty2 = () => ({ mode: "drop", words: [] });
+var empty = () => ({ mode: "drop", words: [] });
 var cleanWord = (word) => {
   const trimmed = word.trim().replace(/\s+/g, " ");
   return trimmed && trimmed.length <= MAX_WORD && /[\p{L}\p{N}]/u.test(trimmed) ? trimmed : null;
@@ -1144,9 +1062,9 @@ var cleanWord = (word) => {
 async function readNeverSend(dir) {
   let raw;
   try {
-    raw = await readFile3(join2(dir, NEVER_SEND_FILE), "utf8");
+    raw = await readFile2(join(dir, NEVER_SEND_FILE), "utf8");
   } catch (error) {
-    return error.code === "ENOENT" ? empty2() : "unreadable";
+    return error.code === "ENOENT" ? empty() : "unreadable";
   }
   try {
     const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
@@ -1157,7 +1075,7 @@ async function readNeverSend(dir) {
     return "unreadable";
   }
 }
-var writeNeverSend = (dir, list2) => writeAtomic(join2(dir, NEVER_SEND_FILE), `${JSON.stringify(list2, null, 2)}
+var writeNeverSend = (dir, list2) => writeAtomic(join(dir, NEVER_SEND_FILE), `${JSON.stringify(list2, null, 2)}
 `);
 var escape = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+");
 function wordPattern(words) {
@@ -1186,7 +1104,7 @@ var MAX_NAME = 200;
 var parse = (text) => [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#")))];
 async function readNames(dir) {
   try {
-    return parse(await readFile4(join3(dir, NAMES_FILE), "utf8"));
+    return parse(await readFile3(join2(dir, NAMES_FILE), "utf8"));
   } catch (error) {
     return error.code === "ENOENT" ? [] : null;
   }
@@ -1213,7 +1131,7 @@ async function setName(dir, name, on) {
   const names = await readNames(dir);
   if (names === null) throw new Error(`${NAMES_FILE} could not be read. Fix or remove it by hand`);
   const kept = on ? [.../* @__PURE__ */ new Set([...names, clean])] : names.filter((held) => held.toLowerCase() !== clean.toLowerCase());
-  await writeAtomic(join3(dir, NAMES_FILE), `# Private names: a prompt that names one is never filed as a shared request. This list stays on this machine
+  await writeAtomic(join2(dir, NAMES_FILE), `# Private names: a prompt that names one is never filed as a shared request. This list stays on this machine
 ${kept.join("\n")}
 `);
   return kept;
@@ -1240,6 +1158,7 @@ async function namesHeld(dir, names) {
 }
 
 // src/transport.ts
+var KEPT = ["stored", "merged", "duplicate", "replies"];
 function assertSafeUrl(url) {
   const { protocol, hostname: hostname4 } = new URL(url);
   if (protocol !== "https:" && hostname4 !== "localhost" && hostname4 !== "127.0.0.1") throw new Error("capture needs an https url");
@@ -1324,7 +1243,9 @@ function mcpTransport(options) {
       for (const part of reply.result.content ?? []) {
         if (!part.text) continue;
         try {
-          const { captured, pause_reason } = JSON.parse(part.text.split("\n\n", 1)[0] ?? "");
+          const body = JSON.parse(part.text.split("\n\n", 1)[0] ?? "");
+          const { captured, pause_reason } = body;
+          if (captured === "stored" && batch.rows.length && typeof body.stored === "number" && KEPT.every((count) => !body[count])) return { paused: false, keptNone: true };
           if (captured !== "paused") continue;
           if (pause_reason === "personal" || pause_reason === "owner" || pause_reason === "window") return { paused: true, pauseReason: pause_reason };
           return { paused: true };
@@ -1347,10 +1268,13 @@ var USAGE_PER_BATCH = 20;
 var USAGE_BATCH_BYTES = 512 * 1024;
 var SPOOL = "spool.jsonl";
 var CLAIM = "spool.sending.";
-var LOCK2 = "spool.lock";
-var HELD = "held.jsonl";
+var LOCK = "spool.lock";
+var HELD = "held.waiting.jsonl";
+var HELD_BEFORE = "held.jsonl";
 var HELD_LOCK = "held.lock";
-var HELD_MAX_MS = 14 * 24 * 60 * 6e4;
+var HELD_ROLL_BYTES = 1024 * 1024;
+var HELD_OLD = /^held\.old\.\d{4}-\d{2}\.\d+\.jsonl$/;
+var HELD_OLD_COUNTS = "held.old.counts.json";
 var LOCK_WAIT_MS = 15;
 var LIVE_PER_BATCH = 50;
 function usageSlice(entries) {
@@ -1365,29 +1289,33 @@ function usageSlice(entries) {
   }
   return out;
 }
-var heldId = () => randomUUID3().slice(0, 8);
+var heldId = ({ row, why, dest, whole: whole3 }) => createHash("sha256").update(JSON.stringify([row.client_session, row.client_prompt_id, row.type, row.text, why, dest ?? null, whole3 === true])).digest("hex").slice(0, 8);
+var heldKey = (entry) => `${entry.id}
+${entry.row.client_prompt_id}
+${entry.why}`;
 async function append(dir, entries) {
-  const write2 = () => appendFile(join4(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
+  const write2 = () => appendFile(join3(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
 `).join(""), { mode: 384 }).then(() => true);
-  if (!await withLock(join4(dir, LOCK2), Date.now(), write2, LOCK_WAIT_MS)) await write2();
+  if (!await withLock(join3(dir, LOCK), Date.now(), write2, LOCK_WAIT_MS)) await write2();
 }
 var DROP_MAX_BYTES = SPOOL_MAX_BYTES + 256 * 1024;
 async function recordDrop(dir, reason, count = 1) {
-  const size = await stat2(join4(dir, SPOOL)).then((info) => info.size, () => 0);
+  const size = await stat2(join3(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= DROP_MAX_BYTES) return;
   await append(dir, [{ drop: reason, count }]);
 }
-async function spoolRow(dir, row, pauseKeys, dest) {
-  const size = await stat2(join4(dir, SPOOL)).then((info) => info.size, () => 0);
+async function spoolRow(dir, given, pauseKeys, dest, held) {
+  const row = held?.placed !== void 0 && (held.refused || tooOld(given, held.placed)) ? { ...given, at: held.placed } : given;
+  const size = await stat2(join3(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) {
     await recordDrop(dir, "spool_full");
     return false;
   }
-  await append(dir, [{ row, pauseKeys, ...dest ? { dest } : {} }]);
+  await append(dir, [{ row, pauseKeys, ...dest ? { dest } : {}, ...held ? { held: held.at } : {} }]);
   return true;
 }
 async function spoolUsage(dir, usage, pauseKeys, dest) {
-  const size = await stat2(join4(dir, SPOOL)).then((info) => info.size, () => 0);
+  const size = await stat2(join3(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) {
     await recordDrop(dir, "spool_full");
     return false;
@@ -1397,100 +1325,227 @@ async function spoolUsage(dir, usage, pauseKeys, dest) {
 }
 async function spoolLive(dir, live, pauseKeys, dest) {
   if (await liveHeldForServer(dir, live.at)) return;
-  const size = await stat2(join4(dir, SPOOL)).then((info) => info.size, () => 0);
+  const size = await stat2(join3(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) return;
   await append(dir, [{ live, pauseKeys, ...dest ? { dest } : {} }]);
 }
+var HELD_BESIDE = "held.beside.";
 var HELD_EXTRA = "held.extra.";
+var HELD_FILING = "held.filing.";
+var HELD_LEFT_MS = 10 * 6e4;
+var HELD_SENT_MS = 28 * 24 * 60 * 6e4;
+var tooOld = (row, now) => now - row.at > HELD_SENT_MS;
+var HELD_RELEASE_MAX = 20;
+var HELD_RETRY_MS = 60 * 6e4;
 var parseHeld = (text) => {
   const out = [];
   for (const line of text.split("\n")) {
     if (!line) continue;
     try {
       const entry = JSON.parse(line);
-      if (entry?.row?.type && typeof entry.why === "string" && typeof entry.at === "number") out.push(entry);
+      if (entry?.row?.type && typeof entry.why === "string" && typeof entry.at === "number") out.push(entry.id ? entry : { ...entry, id: heldId(entry) });
     } catch {
     }
   }
   return out;
 };
-async function readHeldAll(dir) {
-  const extras = (await readdir(dir).catch(() => [])).filter((name) => name.startsWith(HELD_EXTRA));
-  const texts = await Promise.all([HELD, ...extras].map((name) => readFile5(join4(dir, name), "utf8").catch(() => "")));
+function once(entries) {
   const seen = /* @__PURE__ */ new Set();
-  const entries = texts.flatMap(parseHeld).filter((entry) => entry.id ? !seen.has(entry.id) && Boolean(seen.add(entry.id)) : true);
-  return { entries, extras };
+  return entries.filter((entry) => !seen.has(heldKey(entry)) && Boolean(seen.add(heldKey(entry))));
+}
+async function textOf(path) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readFile4(path, "utf8");
+    } catch (error) {
+      const code = error.code ?? "";
+      if (code === "ENOENT") return "";
+      if (attempt >= 4 || !["EBUSY", "EPERM", "EACCES"].includes(code)) throw error;
+      await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
+    }
+  }
+}
+async function besideHeld(dir) {
+  const out = [];
+  for (const name of await readdir(dir)) {
+    if (name === HELD_BEFORE) out.push(name);
+    else if (name.startsWith(HELD_BESIDE) || name.startsWith(HELD_EXTRA) || name.startsWith(HELD_FILING)) {
+      const whole3 = name.endsWith(".jsonl") && !name.startsWith(HELD_FILING);
+      if (whole3 || Date.now() - await stat2(join3(dir, name)).then((info) => info.mtimeMs, () => Date.now()) > HELD_LEFT_MS) out.push(name);
+    }
+  }
+  return out;
+}
+async function readHeldAll(dir) {
+  const extras = await besideHeld(dir);
+  const texts = await Promise.all([HELD, ...extras].map((name) => textOf(join3(dir, name))));
+  return { entries: once(texts.flatMap(parseHeld)), extras };
 }
 var readHeldFile = async (dir) => (await readHeldAll(dir)).entries;
-var writeHeldFile = (dir, entries) => writeAtomic(join4(dir, HELD), entries.map((entry) => `${JSON.stringify(entry)}
-`).join(""));
+var heldLines = (entries) => entries.map((entry) => `${JSON.stringify(entry)}
+`).join("");
+var oldFiles = async (dir) => (await readdir(dir)).filter((name) => HELD_OLD.test(name)).sort();
+var comesBack = (entry) => entry.why === "reach_off" || entry.whole === true && entry.why !== "mixed";
+async function writeHeld(dir, entries, extras, owns) {
+  if (!await writeAtomic(join3(dir, HELD), heldLines(entries), owns)) return false;
+  for (const name of extras) await rm2(join3(dir, name), { force: true, maxRetries: 5, retryDelay: 20 }).catch(() => writeFile2(join3(dir, name), "")).catch(() => void 0);
+  return true;
+}
+async function rollHeld(dir, owns) {
+  const { entries, extras } = await readHeldAll(dir);
+  const old = Buffer.byteLength(heldLines(entries)) >= HELD_ROLL_BYTES ? entries.filter((entry) => !comesBack(entry)) : [];
+  if (!old.length) return;
+  const month = (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
+  let n = 1;
+  while (await stat2(join3(dir, `held.old.${month}.${n}.jsonl`)).then((info) => info.size, () => 0) >= SPOOL_MAX_BYTES) n += 1;
+  const path = join3(dir, `held.old.${month}.${n}.jsonl`);
+  const there = new Set(parseHeld(await textOf(path)).map(heldKey));
+  const add = old.filter((entry) => !there.has(heldKey(entry)));
+  if (add.length) await appendFile(path, `
+${heldLines(add)}`, { mode: 384 });
+  await writeHeld(dir, entries.filter(comesBack), extras, owns);
+}
+async function oldCounts(dir) {
+  const names = await oldFiles(dir);
+  if (!names.length) return {};
+  const seen = await readFile4(join3(dir, HELD_OLD_COUNTS), "utf8").then((text) => JSON.parse(text) ?? {}).catch(() => ({}));
+  const next = {};
+  const total = {};
+  let changed = Object.keys(seen).length !== names.length;
+  for (const name of names) {
+    const info = await stat2(join3(dir, name));
+    let one2 = seen[name];
+    if (!one2?.counts || one2.size !== info.size || one2.at !== info.mtimeMs) {
+      const counts = {};
+      for (const entry of once(parseHeld(await textOf(join3(dir, name))))) counts[entry.why] = (counts[entry.why] ?? 0) + 1;
+      one2 = { size: info.size, at: info.mtimeMs, counts };
+      changed = true;
+    }
+    next[name] = one2;
+    for (const [why, count] of Object.entries(one2.counts)) total[why] = (total[why] ?? 0) + count;
+  }
+  if (changed) await writeAtomic(join3(dir, HELD_OLD_COUNTS), JSON.stringify(next)).catch(() => void 0);
+  return total;
+}
 async function changeHeld(dir, now, change2) {
   let result = null;
-  const ran = await withLock(join4(dir, HELD_LOCK), now, async () => {
+  const ran = await withLock(join3(dir, HELD_LOCK), now, async (owns) => {
     const { entries, extras } = await readHeldAll(dir);
-    const { keep, out } = await change2(entries);
-    if (extras.length || keep.length !== entries.length || keep.some((entry, index) => entry !== entries[index])) {
-      await writeHeldFile(dir, keep);
-    }
-    await Promise.all(extras.map((name) => rm3(join4(dir, name), { force: true })));
+    const { keep, out } = await change2(entries, owns);
+    if ((extras.length || keep.length !== entries.length || keep.some((entry, index) => entry !== entries[index])) && !await writeHeld(dir, keep, extras, owns)) return false;
     result = out;
     return true;
   });
   return ran ? result : null;
 }
-async function holdRow(dir, held) {
-  const entry = { ...held, id: held.id ?? heldId() };
-  const size = await stat2(join4(dir, HELD)).then((info) => info.size, () => 0);
-  if (size >= SPOOL_MAX_BYTES) return recordDrop(dir, "held_full");
-  const done = await changeHeld(dir, entry.at, async (entries) => ({ keep: [...entries, entry], out: true }));
-  if (done === null) await writeAtomic(join4(dir, `${HELD_EXTRA}${entry.id}.jsonl`), `${JSON.stringify(entry)}
-`);
+async function holdRows(dir, held) {
+  const entries = held.map((one2) => ({ ...one2, id: one2.id ?? heldId(one2) }));
+  if (!entries.length) return;
+  const done = await withLock(join3(dir, HELD_LOCK), Date.now(), () => appendFile(join3(dir, HELD), `
+${heldLines(entries)}`, { mode: 384 }).then(() => true, () => false));
+  if (!done) await writeAtomic(join3(dir, `${HELD_BESIDE}${randomUUID2()}.jsonl`), heldLines(entries));
+  await rollIfLarge(dir);
 }
+async function rollIfLarge(dir) {
+  if (await stat2(join3(dir, HELD)).then((info) => info.size, () => 0) < HELD_ROLL_BYTES) return;
+  await withLock(join3(dir, HELD_LOCK), Date.now(), (owns) => rollHeld(dir, owns)).catch(() => void 0);
+}
+var holdRow = (dir, held) => holdRows(dir, [held]);
 async function takeHeld(dir, now, pick) {
-  if (!(await readHeldFile(dir)).length) return [];
-  return await changeHeld(dir, now, async (entries) => ({ keep: entries.filter((entry) => !pick(entry)), out: entries.filter(pick) })) ?? [];
+  const none = { entries: [], filed: async () => {
+  }, finish: async () => {
+  } };
+  if (!(await readHeldFile(dir)).some(pick)) return none;
+  const path = join3(dir, `${HELD_FILING}${randomUUID2()}.jsonl`);
+  const entries = await changeHeld(dir, now, async (rows) => {
+    const picked = rows.filter(pick);
+    if (picked.length) await writeAtomic(path, heldLines(picked));
+    return { keep: rows.filter((entry) => !pick(entry)), out: picked };
+  });
+  if (!entries?.length) return rm2(path, { force: true }).then(() => none);
+  let left2 = entries;
+  return {
+    entries,
+    filed: async (entry) => {
+      left2 = left2.filter((one2) => one2 !== entry);
+      await writeAtomic(path, heldLines(left2)).catch(() => void 0);
+    },
+    finish: async () => {
+      await holdRows(dir, left2);
+      await rm2(path, { force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  };
 }
 async function heldCounts(dir) {
-  const counts = {};
-  for (const entry of await readHeldFile(dir)) counts[entry.why] = (counts[entry.why] ?? 0) + 1;
+  const now = await readHeldFile(dir);
+  const counts = await oldCounts(dir);
+  for (const entry of now) counts[entry.why] = (counts[entry.why] ?? 0) + 1;
   return counts;
 }
-var heldList = (dir) => readHeldFile(dir);
+var heldNow = (dir) => readHeldFile(dir);
+async function heldList(dir) {
+  const now = await readHeldFile(dir);
+  const old = await Promise.all((await oldFiles(dir)).map((name) => textOf(join3(dir, name)).then(parseHeld)));
+  return once([...old.flat(), ...now]);
+}
 async function placeHeld(dir, id, to, route, now) {
-  const out = await changeHeld(dir, now, async (entries) => {
-    const entry = entries.find((one2) => one2.id === id);
+  let done = null;
+  const out = await changeHeld(dir, now, async (entries, owns) => {
+    const old = (await Promise.all((await oldFiles(dir)).map(async (name) => ({ name, rows: parseHeld(await textOf(join3(dir, name))) })))).filter(({ rows }) => rows.some((one2) => one2.id === id));
+    const entry = entries.find((one2) => one2.id === id) ?? old[0]?.rows.find((one2) => one2.id === id);
     if (!entry) return { keep: entries, out: "no_such" };
-    const rest = entries.filter((one2) => one2 !== entry);
+    const others = (one2) => heldKey(one2) !== heldKey(entry);
+    const rest = entries.filter(others);
+    const takeOld = async () => {
+      for (const name of (await readdir(dir)).filter((one2) => one2.startsWith(HELD_FILING))) {
+        const rows = parseHeld(await textOf(join3(dir, name)));
+        if (rows.some((one2) => !others(one2))) await writeAtomic(join3(dir, name), heldLines(rows.filter(others)), owns);
+      }
+      for (const { name, rows } of old) await writeAtomic(join3(dir, name), heldLines(rows.filter(others)), owns);
+    };
     if (to === "drop") {
+      await takeOld();
       await recordDrop(dir, "held_dropped");
       return { keep: rest, out: "dropped" };
     }
     const place = route?.places.find((one2) => one2.slug === to || one2.name.toLowerCase() === to.toLowerCase());
     if (!route || !place || place.slug !== route.here && !place.reached) return { keep: entries, out: "not_reached" };
-    if (!await spoolRow(dir, workFor(entry.row, place.slug, route.here), entry.pauseKeys, place.slug)) return { keep: entries, out: "spool_full" };
+    if (await isPaused(dir, entry.pauseKeys, now)) return { keep: entries, out: "paused" };
+    if (!await spoolRow(dir, workFor(entry.row, place.slug, route.here), entry.pauseKeys, place.slug, { at: entry.at, placed: now, ...entry.refused ? { refused: true } : {} })) return { keep: entries, out: "spool_full" };
+    done = "placed";
+    await takeOld();
     return { keep: rest, out: "placed" };
+  }).catch((error) => {
+    if (done) return null;
+    throw error;
   });
-  return out ?? "busy";
+  return out ?? done ?? "busy";
 }
 async function releaseHeld(dir, route, now) {
   if (!(await readHeldFile(dir)).length) return;
   await changeHeld(dir, now, async (entries) => {
     const keep = [];
-    let expired = 0;
+    const paused = /* @__PURE__ */ new Map();
+    const pausedFor = async (keys) => {
+      const key = JSON.stringify(keys);
+      const known = paused.get(key) ?? await isPaused(dir, keys, now);
+      paused.set(key, known);
+      return known;
+    };
+    let released = 0;
     for (const entry of entries) {
-      if (now - entry.at > HELD_MAX_MS) {
-        expired += 1;
-        continue;
-      }
-      if (route && !entry.whole && entry.why === "reach_off" && entry.dest) {
+      if (route && released < HELD_RELEASE_MAX && !entry.whole && entry.why === "reach_off" && entry.dest && !tooOld(entry.row, now) && (entry.retry ?? 0) <= now) {
         const place = route.places.find((one2) => one2.slug === entry.dest);
-        if ((entry.dest === route.here || place?.reached) && await spoolRow(dir, entry.row, entry.pauseKeys, entry.dest)) continue;
+        if ((entry.dest === route.here || place?.reached) && !await pausedFor(entry.pauseKeys) && await spoolRow(dir, entry.row, entry.pauseKeys, entry.dest, { at: entry.at })) {
+          released += 1;
+          continue;
+        }
       }
       keep.push(entry);
     }
-    if (expired) await recordDrop(dir, "held_expired", expired);
     return { keep, out: true };
   });
+  await rollIfLarge(dir);
 }
 function parse2(lines) {
   const rows = [];
@@ -1536,7 +1591,7 @@ function toBatches(rows) {
   for (const entry of rows) {
     const size = JSON.stringify(entry.row).length;
     const current = out.at(-1);
-    if (current && current.length < BATCH_ROWS && bytes + size <= BATCH_BYTES) {
+    if (current && !entry.held && !current[0]?.held && current.length < BATCH_ROWS && bytes + size <= BATCH_BYTES) {
       current.push(entry);
       bytes += size;
     } else {
@@ -1549,16 +1604,16 @@ function toBatches(rows) {
 async function claim(dir, now) {
   const claimed = [];
   const take = async (name) => {
-    const target = join4(dir, `${CLAIM}${randomUUID3()}`);
-    await rename3(join4(dir, name), target).then(
+    const target = join3(dir, `${CLAIM}${randomUUID2()}`);
+    await rename2(join3(dir, name), target).then(
       () => utimes(target, new Date(now), new Date(now)).then(() => claimed.push(target)),
       () => void 0
     );
   };
-  await withLock(join4(dir, LOCK2), now, () => take(SPOOL), LOCK_WAIT_MS);
+  await withLock(join3(dir, LOCK), now, () => take(SPOOL), LOCK_WAIT_MS);
   for (const name of await readdir(dir)) {
-    if (!name.startsWith(CLAIM) || claimed.includes(join4(dir, name))) continue;
-    const modified = await stat2(join4(dir, name)).then((info) => info.mtimeMs, () => now);
+    if (!name.startsWith(CLAIM) || claimed.includes(join3(dir, name))) continue;
+    const modified = await stat2(join3(dir, name)).then((info) => info.mtimeMs, () => now);
     if (now - modified > STALE_CLAIM_MS) await take(name);
   }
   return claimed;
@@ -1580,7 +1635,7 @@ async function flush(dir, transport2, now, options = {}) {
   const opts = typeof options === "boolean" ? { ping: options } : options;
   if (opts.route !== void 0) await releaseHeld(dir, opts.route, now).catch(() => void 0);
   const files = await claim(dir, now);
-  const read4 = (await Promise.all(files.map((file) => readFile5(file, "utf8").then((text) => ({ file, text }), () => null)))).filter((claimed) => claimed !== null);
+  const read4 = (await Promise.all(files.map((file) => readFile4(file, "utf8").then((text) => ({ file, text }), () => null)))).filter((claimed) => claimed !== null);
   const parsed = parse2(read4.map(({ text }) => text).join(""));
   const keep = [];
   const totals = [];
@@ -1590,13 +1645,17 @@ async function flush(dir, transport2, now, options = {}) {
   if (liveSupported) {
     for (const entry of parsed.live) if (!await isPaused(dir, entry.pauseKeys, now)) states.push(entry);
   }
-  let pending = parsed.drops;
+  let pending2 = parsed.drops;
   const screen2 = textScreen(await readNeverSend(dir));
+  const again = [];
+  const refused = [];
   for (const entry of latestReplies(parsed.rows)) {
     const row = screenRow(entry.row, screen2);
-    if (!row) pending.never_send = (pending.never_send ?? 0) + 1;
-    else if (await isPaused(dir, entry.pauseKeys, now)) pending.paused = (pending.paused ?? 0) + 1;
-    else keep.push({ ...entry, row });
+    if (!row) pending2.never_send = (pending2.never_send ?? 0) + 1;
+    else if (await isPaused(dir, entry.pauseKeys, now)) {
+      if (entry.held) again.push({ ...entry, row });
+      else pending2.paused = (pending2.paused ?? 0) + 1;
+    } else keep.push({ ...entry, row });
   }
   const here = opts.route?.here;
   const ownDest = (dest) => dest === void 0 || dest === here;
@@ -1607,12 +1666,13 @@ async function flush(dir, transport2, now, options = {}) {
     if (group) group.push(entry);
     else groups.set(key, [entry]);
   }
-  const heldNow = await heldCounts(dir).catch(() => ({}));
+  const counted = await heldCounts(dir).catch(() => null);
+  const heldHere = counted ?? {};
   const ownUsage = totals.filter((entry) => ownDest(entry.dest));
   const otherUsage = totals.filter((entry) => !ownDest(entry.dest));
   const ownLive = states.filter((entry) => ownDest(entry.dest));
   const otherLive = states.filter((entry) => !ownDest(entry.dest));
-  if (!groups.has(void 0) && (opts.ping || ownUsage.length || ownLive.length || Object.keys(pending).length || Object.keys(heldNow).length)) groups.set(void 0, []);
+  if (!groups.has(void 0) && (opts.ping || ownUsage.length || ownLive.length || Object.keys(pending2).length || Object.keys(heldHere).length)) groups.set(void 0, []);
   for (const entry of [...otherUsage, ...otherLive]) if (!groups.has(entry.dest)) groups.set(entry.dest, []);
   const ordered = [...groups.entries()].sort(([a], [b]) => a === void 0 ? -1 : b === void 0 ? 1 : 0);
   const kept = await namesKept(dir);
@@ -1622,7 +1682,9 @@ async function flush(dir, transport2, now, options = {}) {
   const back = [];
   for (const [dest, rows] of ordered) {
     if (machinePaused) {
-      if (rows.length) back.push({ drop: "server_paused", count: rows.length });
+      again.push(...rows.filter((entry) => entry.held));
+      const fresh = rows.filter((entry) => !entry.held).length;
+      if (fresh) back.push({ drop: "server_paused", count: fresh });
       continue;
     }
     const queue = toBatches(rows);
@@ -1636,7 +1698,7 @@ async function flush(dir, transport2, now, options = {}) {
     try {
       while (queue.length) {
         const batch = queue[0] ?? [];
-        const extras = mine && first2 ? { drops: pending, names_kept: kept, ...Object.keys(heldNow).length || opts.route !== void 0 ? { held: heldNow } : {} } : { drops: {} };
+        const extras = mine && first2 ? { drops: pending2, names_kept: kept, ...counted && (Object.keys(counted).length || opts.route !== void 0) ? { held: counted } : {} } : { drops: {} };
         const content = { rows: batch.map(({ row }) => row), ...extras, ...usage.length ? { usage: usage.map((entry) => entry.usage) } : {} };
         const result = await transport2.send({ ...content, ...live.length ? { live: live.map((entry) => entry.live) } : {} }, dest).catch(async (error) => {
           if (!live.length || !(error instanceof LiveArgumentRefused)) throw error;
@@ -1646,13 +1708,17 @@ async function flush(dir, transport2, now, options = {}) {
           return transport2.send(content, dest);
         });
         queue.shift();
-        if (mine && first2) pending = {};
+        if (mine && first2) pending2 = {};
         first2 = false;
         usage = [];
         live = [];
-        if (result.paused && result.pauseReason === "window") continue;
+        if (result.paused && result.pauseReason === "window") {
+          refused.push(...batch.filter((entry) => entry.held));
+          continue;
+        }
         if (result.paused) {
-          const unsent = queue.flat().length;
+          again.push(...[...batch, ...queue.flat()].filter((entry) => entry.held));
+          const unsent = queue.flat().filter((entry) => !entry.held).length;
           if (unsent) back.push({ drop: "server_paused", count: unsent });
           queue.length = 0;
           if (result.pauseReason === "personal" || mine && !result.pauseReason) {
@@ -1661,12 +1727,13 @@ async function flush(dir, transport2, now, options = {}) {
           }
         } else {
           if (mine) await resumeFromServer(dir, now);
+          if (result.keptNone) refused.push(...batch.filter((entry) => entry.held));
           sent += batch.length;
         }
       }
     } catch (error) {
       if (!mine && error instanceof Error && UNREACHED.test(error.message)) {
-        for (const entry of queue.flat()) await holdRow(dir, { row: entry.row, pauseKeys: entry.pauseKeys, why: "reach_off", at: now, ...dest ? { dest } : {} });
+        await holdRows(dir, queue.flat().map((entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, why: "reach_off", at: entry.held ?? now, ...dest ? { dest } : {}, ...entry.held ? { retry: now + HELD_RETRY_MS } : {} })));
         queue.length = 0;
       }
     }
@@ -1674,15 +1741,226 @@ async function flush(dir, transport2, now, options = {}) {
     heldRows += queue.flat().length;
     back.push(...queue.flat(), ...usage, ...live);
   }
-  const rest = [...back, ...Object.entries(pending).map(([drop, count]) => ({ drop, count }))];
+  const heldAgain = (entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, at: entry.held ?? now });
+  await holdRows(dir, [
+    ...again.map((entry) => ({ ...heldAgain(entry), why: "reach_off", dest: entry.dest ?? here ?? "", retry: now + HELD_RETRY_MS })),
+    ...refused.map((entry) => ({ ...heldAgain(entry), why: "unsure", refused: true, ...entry.dest ? { dest: entry.dest } : {} }))
+  ]);
+  const rest = [...back, ...Object.entries(pending2).map(([drop, count]) => ({ drop, count }))];
   if (rest.length) await append(dir, rest);
-  await Promise.all(read4.map(({ file }) => rm3(file, { force: true })));
+  await Promise.all(read4.map(({ file }) => rm2(file, { force: true })));
   return { sent, held: heldRows };
 }
 async function spoolStatus(dir) {
   const names = (await readdir(dir)).filter((name) => name === SPOOL || name.startsWith(CLAIM));
-  const parsed = parse2((await Promise.all(names.map((name) => readFile5(join4(dir, name), "utf8").catch(() => "")))).join(""));
+  const parsed = parse2((await Promise.all(names.map((name) => readFile4(join3(dir, name), "utf8").catch(() => "")))).join(""));
   return { rows: parsed.rows.length, drops: parsed.drops, held: await heldCounts(dir).catch(() => ({})) };
+}
+
+// src/pause.ts
+var foldedNames = (pause) => new Set(pause.folded && !Array.isArray(pause.folded) ? Object.keys(pause.folded) : []);
+var empty2 = () => ({ all: false, keys: [], serverUntil: 0, liveUntil: 0 });
+var SERVER_PAUSE_MS = 5 * 6e4;
+async function readRaw(file) {
+  try {
+    const parsed = JSON.parse(await readFile5(file, "utf8"));
+    if (typeof parsed !== "object" || !parsed) throw new Error("bad pause file");
+    return { pause: { ...empty2(), ...parsed }, missing: false };
+  } catch (error) {
+    return { pause: null, missing: error.code === "ENOENT" };
+  }
+}
+async function read(dir) {
+  const waiting = await pending(dir);
+  const { pause, missing } = await readRaw(join4(dir, "pause.json"));
+  const base = pause ?? (missing ? empty2() : { ...empty2(), all: true });
+  const seen = foldedNames(base);
+  return waiting.reduce((value, { name, op }) => op && !seen.has(name) ? apply(value, op, base.stamps ?? {}) : value, base);
+}
+async function readForChange(dir) {
+  const { pause, missing } = await readRaw(join4(dir, "pause.json"));
+  if (pause) return pause;
+  if (missing) return empty2();
+  const last = (await readRaw(join4(dir, "pause.json.bak"))).pause;
+  return { ...empty2(), keys: last?.keys ?? [], spans: last?.spans ?? [], folded: last?.folded, stamps: last?.stamps, seq: last?.seq, all: true };
+}
+async function renameWithRetry(from, to, allowed) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (allowed && !await allowed()) return false;
+    try {
+      await rename3(from, to);
+      return true;
+    } catch (error) {
+      if (attempt >= 7 || !["EBUSY", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
+      await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
+    }
+  }
+}
+async function writeAtomic(file, text, allowed) {
+  const temp = `${file}.${randomUUID3()}.tmp`;
+  await writeFile3(temp, text, { mode: 384 });
+  let written = false;
+  try {
+    written = await renameWithRetry(temp, file, allowed);
+    if (allowed) return written;
+  } finally {
+    if (!written) await rm3(temp, { force: true });
+  }
+}
+var LOCK2 = "pause.lock";
+var write = async (dir, value) => {
+  await writeAtomic(join4(dir, "pause.json"), JSON.stringify(value));
+  await writeAtomic(join4(dir, "pause.json.bak"), JSON.stringify(value)).catch(() => void 0);
+};
+function validOp(value) {
+  if (typeof value !== "object" || value === null) return null;
+  const op = value;
+  if (typeof op.now !== "number" || !Number.isFinite(op.now)) return null;
+  const now = Math.min(op.now, Date.now());
+  const seen = typeof op.seen === "number" && Number.isFinite(op.seen) ? op.seen : void 0;
+  if (op.k === "hold" || op.k === "resume" || op.k === "live") return { k: op.k, now, seen };
+  if (op.k === "set" && typeof op.on === "boolean" && (op.keys === null || Array.isArray(op.keys) && op.keys.every((key) => typeof key === "string"))) {
+    return { k: "set", on: op.on, keys: op.keys, now, seen };
+  }
+  return null;
+}
+var STAMP_KEEP = 1e4;
+function apply(base, op, before = {}) {
+  const pause = structuredClone(base);
+  const number = pause.seq ?? 0;
+  const fresh = (ids) => ids.filter((id) => op.seen === void 0 || (before[id] ?? 0) <= op.seen);
+  const stamp = (ids) => {
+    const stamps = pause.stamps ??= {};
+    for (const id of ids) stamps[id] = number;
+    const all = Object.entries(stamps);
+    if (all.length > STAMP_KEEP) for (const [id] of all.sort((x, y) => x[1] - y[1]).slice(0, all.length - STAMP_KEEP)) delete stamps[id];
+  };
+  if (op.k === "live") return { ...pause, liveUntil: Math.max(pause.liveUntil, op.now + SERVER_PAUSE_MS) };
+  if (op.k === "hold" || op.k === "resume") {
+    if (fresh(["#server"]).length === 0) return pause;
+    stamp(["#server"]);
+    if (op.k === "hold") return { ...pause, serverUntil: op.now + SERVER_PAUSE_MS, serverSince: pause.serverSince ?? op.now };
+    if (pause.serverSince !== void 0 && op.now >= pause.serverUntil) {
+      (pause.spans ??= []).push({ key: null, since: pause.serverSince, until: op.now });
+      delete pause.serverSince;
+      pause.serverUntil = 0;
+    }
+    return pause;
+  }
+  const { on, now } = op;
+  const live = fresh(op.keys ?? ["*"]);
+  if (live.length === 0) return pause;
+  stamp(live);
+  const keys = op.keys ? live : null;
+  const spans2 = pause.spans ??= [];
+  for (const key of keys ?? [null]) {
+    const active = key === null ? pause.all : pause.keys.includes(key);
+    if (active === on) continue;
+    if (on) spans2.push({ key, since: now, until: null });
+    else {
+      const open = spans2.find((span) => span.key === key && span.until === null);
+      if (open) open.until = now;
+      else spans2.push({ key, since: 0, until: now });
+    }
+  }
+  if (!on) {
+    const resumed = Object.fromEntries(Object.entries(pause.resumed ?? {}).filter(([, when3]) => now - when3 < 30 * 864e5));
+    if (!keys && pause.all) resumed["*"] = now;
+    if (keys) {
+      for (const key of pause.keys) if (keys.includes(key)) resumed[key] = now;
+    }
+    pause.resumed = resumed;
+  }
+  if (!keys) return { ...pause, all: on };
+  return { ...pause, keys: on ? [.../* @__PURE__ */ new Set([...pause.keys, ...keys])] : pause.keys.filter((key) => !keys.includes(key)) };
+}
+var FOLDED_KEEP_MS = 10 * 6e4;
+var BAD_AFTER_MS = 7 * 864e5;
+var PENDING = /^pause\.pending\.[^.]+\.json$/;
+async function pending(dir) {
+  const names = (await readdir2(dir).catch(() => [])).filter((name) => PENDING.test(name)).sort();
+  const found2 = await Promise.all(names.map(async (name) => {
+    const wrote = Number(name.split(".")[2]?.split("-")[0]) || 0;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return { name, op: validOp(JSON.parse(await readFile5(join4(dir, name), "utf8"))), wrote };
+      } catch (error) {
+        const code = error.code ?? "";
+        if (code === "ENOENT") return null;
+        if (attempt >= 4 || !["EBUSY", "EPERM", "EACCES"].includes(code)) return { name, op: null, wrote };
+        await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
+      }
+    }
+  }));
+  return found2.filter((entry) => entry !== null);
+}
+var waited = 0;
+var WAIT_FLOOR_MS = 250;
+async function change(dir, op) {
+  let seen;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { pause, missing } = await readRaw(join4(dir, "pause.json"));
+    if (pause || missing) {
+      seen = pause ? Math.max(pause.seq ?? 0, ...Object.values(pause.stamps ?? {})) : 0;
+      break;
+    }
+    await new Promise((resolve7) => setTimeout(resolve7, 20 * (attempt + 1)));
+  }
+  const go = async () => {
+    let value = await readForChange(dir);
+    const names = foldedNames(value);
+    const waiting = await pending(dir);
+    const before = { ...value.stamps };
+    value.seq = Math.max(value.seq ?? 0, ...Object.values(value.stamps ?? {})) + 1;
+    for (const { name, op: other } of waiting) if (other && !names.has(name)) value = apply(value, other, before);
+    value = apply(value, op);
+    const took = waiting.filter(({ op: other }) => other !== null).map(({ name }) => name);
+    const now = Date.now();
+    const listed = new Set(waiting.map(({ name }) => name));
+    const kept = Object.entries(value.folded && !Array.isArray(value.folded) ? value.folded : {}).filter(([name, when3]) => listed.has(name) || now - when3 < FOLDED_KEEP_MS);
+    value.folded = Object.fromEntries([...kept, ...took.map((name) => [name, now])]);
+    await write(dir, value);
+    await Promise.all(took.map((name) => rm3(join4(dir, name), { force: true, maxRetries: 5, retryDelay: 20 }).catch(() => void 0)));
+    for (const { name, op: other, wrote } of waiting) {
+      if (other !== null || !wrote || now - wrote < BAD_AFTER_MS) continue;
+      if (await rename3(join4(dir, name), join4(dir, `${name}.bad`)).then(() => true, () => false)) await recordDrop(dir, "pause_pending_damaged").catch(() => void 0);
+    }
+    return true;
+  };
+  const patienceMs = Math.max(WAIT_FLOOR_MS, TIMING.patienceMs - waited);
+  const started = Date.now();
+  const done = await withLock(join4(dir, LOCK2), started, go, void 0, { patienceMs }).catch(() => null);
+  if (done !== null) return;
+  waited += Date.now() - started;
+  await writeAtomic(join4(dir, `pause.pending.${String(Date.now()).padStart(15, "0")}-${randomUUID3()}.json`), JSON.stringify(seen === void 0 ? op : { ...op, seen }));
+  await recordDrop(dir, "pause_unlocked").catch(() => void 0);
+}
+var TIMING = { patienceMs: 6e3 };
+async function isPaused(dir, pauseKeys, now) {
+  const pause = await read(dir);
+  return pause.all || pause.serverUntil > now || pause.keys.some((key) => pauseKeys.includes(key));
+}
+async function usageResume(dir, keys, now) {
+  const pause = await read(dir);
+  if (pause.all || pause.serverUntil > now || pause.keys.some((key) => keys.includes(key))) return null;
+  return Math.max(pause.serverUntil, pause.resumed?.["*"] ?? 0, ...keys.map((key) => pause.resumed?.[key] ?? 0));
+}
+var setPause = (dir, on, keys, now = Date.now()) => change(dir, { k: "set", on, keys: keys ? [...keys] : null, now });
+async function pausedStarts(dir, keys) {
+  const pause = await read(dir);
+  const spans2 = (pause.spans ?? []).filter(({ key }) => key === null || keys.includes(key));
+  return (first2) => pause.all || pause.serverSince !== void 0 && (first2 === null || first2 >= pause.serverSince) || spans2.some(({ since, until }) => first2 === null || first2 >= since && (until === null || first2 < until));
+}
+var holdForServer = (dir, now) => change(dir, { k: "hold", now });
+async function resumeFromServer(dir, now) {
+  if ((await read(dir)).serverSince === void 0) return;
+  await change(dir, { k: "resume", now });
+}
+var holdLiveForServer = (dir, now) => change(dir, { k: "live", now });
+var liveHeldForServer = async (dir, now) => (await read(dir)).liveUntil > now;
+async function pauseState(dir, now) {
+  const pause = await read(dir);
+  return { all: pause.all, repos: pause.keys.length, server: pause.serverUntil > now };
 }
 
 // src/auth.ts
@@ -1721,7 +1999,7 @@ async function accessToken(dir, now, fetcher = fetch) {
   return withLock(join5(dir, LOCK3), now, async (owns) => {
     const saveRefresh = async (next) => {
       const written = await writeAtomic(join5(dir, FILE), JSON.stringify(next), owns);
-      if (!written) await recordDrop(dir, "session_busy").catch(() => void 0);
+      if (!written) await recordDrop(dir, "auth_busy").catch(() => void 0);
       return written;
     };
     const current = await readCredentials(dir);
@@ -1817,7 +2095,7 @@ async function connect(options) {
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirect,
-      code_challenge: b64url(createHash("sha256").update(verifier).digest()),
+      code_challenge: b64url(createHash2("sha256").update(verifier).digest()),
       code_challenge_method: "S256",
       state,
       scope,
@@ -1872,7 +2150,7 @@ async function connectDevice(options) {
       response_type: "code",
       client_id: clientId,
       redirect_uri: DEVICE_REDIRECT,
-      code_challenge: b64url(createHash("sha256").update(verifier).digest()),
+      code_challenge: b64url(createHash2("sha256").update(verifier).digest()),
       code_challenge_method: "S256",
       state,
       scope: ask.scope,
@@ -2139,7 +2417,7 @@ var flagValues = (flags2, name) => flags2.flatMap((flag2, index) => flag2 === na
 
 // src/hook.ts
 import { execFile as execFile3 } from "node:child_process";
-import { createHash as createHash4, createHmac as createHmac3, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash5, createHmac as createHmac3, randomBytes as randomBytes2 } from "node:crypto";
 
 // ../domain/src/repos.ts
 var MAX_REMOTE = 300;
@@ -2165,7 +2443,7 @@ function cleanRemote(raw) {
 }
 
 // src/hook.ts
-import { mkdir as mkdir4, readdir as readdir5, readFile as readFile13, rm as rm7, stat as stat6, writeFile as writeFile4 } from "node:fs/promises";
+import { mkdir as mkdir4, readdir as readdir6, readFile as readFile13, rm as rm7, stat as stat6, writeFile as writeFile5 } from "node:fs/promises";
 import { join as join12 } from "node:path";
 
 // src/mid-turn.ts
@@ -2174,7 +2452,7 @@ import { stat as stat3 } from "node:fs/promises";
 var MID_TURN_READ_BYTES = 64 * 1024 * 1024;
 var ID = /^[\w-]{1,128}$/;
 var MARK = Buffer.from('"queued_command"');
-var textOf = (prompt) => {
+var textOf2 = (prompt) => {
   if (typeof prompt === "string") return prompt;
   if (!Array.isArray(prompt)) return "";
   return prompt.flatMap((block) => block && typeof block === "object" && block.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n");
@@ -2192,7 +2470,7 @@ function midTurnOf(line) {
   const origin = attachment.origin;
   if (origin?.kind !== "human" || attachment.humanTurn !== true || attachment.commandMode !== "prompt") return null;
   const id = typeof attachment.source_uuid === "string" && ID.test(attachment.source_uuid) ? attachment.source_uuid : null;
-  const text = textOf(attachment.prompt);
+  const text = textOf2(attachment.prompt);
   if (!id || !text.trim()) return null;
   const stamp = typeof attachment.timestamp === "string" ? attachment.timestamp : typeof timestamp === "string" ? timestamp : "";
   const at = Date.parse(stamp);
@@ -2226,7 +2504,7 @@ async function readMidTurn(path, from, limit = MID_TURN_READ_BYTES) {
 
 // src/usage.ts
 import { createReadStream as createReadStream2 } from "node:fs";
-import { readdir as readdir2, readFile as readFile8, stat as stat4 } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile8, stat as stat4 } from "node:fs/promises";
 import { join as join7 } from "node:path";
 import { createInterface } from "node:readline";
 var IDLE_GAP_MS = 5 * 6e4;
@@ -2280,7 +2558,7 @@ async function readClaudeLog(path, messages, minutes, calls, fork) {
 }
 async function subagentLogs(path, cap = MAX_SUBAGENT_LOGS, budget = MAX_SUBAGENT_BYTES) {
   const dir = join7(path.slice(0, -".jsonl".length), "subagents");
-  const names = (await readdir2(dir).catch(() => [])).filter((name) => name.endsWith(".jsonl"));
+  const names = (await readdir3(dir).catch(() => [])).filter((name) => name.endsWith(".jsonl"));
   const files = [];
   for (const name of names) {
     const info = await stat4(join7(dir, name)).catch(() => null);
@@ -2400,8 +2678,8 @@ function resolveParents(logs, sessionMade) {
     if (named && named !== id && byId.has(named)) candidates.set(id, [byId.get(named)]);
     else if (!log.meta?.spawn || sessionMade(log.meta.spawn)) parents.set(id, null);
     else {
-      const spawn5 = log.meta.spawn;
-      const holders = logs.filter((other) => other !== log && other.calls.has(spawn5));
+      const spawn6 = log.meta.spawn;
+      const holders = logs.filter((other) => other !== log && other.calls.has(spawn6));
       if (holders.length) candidates.set(id, holders);
       else parents.set(id, null);
     }
@@ -2562,8 +2840,8 @@ async function readCodexUsage(path, session, hookModel = null) {
 }
 
 // src/quota.ts
-import { spawn } from "node:child_process";
-import { readFile as readFile9, writeFile as writeFile3 } from "node:fs/promises";
+import { spawn as spawn2 } from "node:child_process";
+import { readFile as readFile9, writeFile as writeFile4 } from "node:fs/promises";
 import { join as join8 } from "node:path";
 
 // ../domain/src/quota.ts
@@ -2639,7 +2917,7 @@ var left = (value) => typeof value === "number" ? `${Math.round(value)}%` : "?";
 async function recordStatusline(dir, raw, now, env = process.env) {
   const readings = claudeReadings(raw, accountLabel(env));
   if (!readings.length) return "";
-  await writeFile3(join8(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
+  await writeFile4(join8(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
   const five = readings.find((row) => row.window === "five_hour");
   const seven = readings.find((row) => row.window === "seven_day");
   return `5h ${left(five?.used_pct)} \xB7 7d ${left(seven?.used_pct)}`;
@@ -2670,11 +2948,11 @@ async function postQuota(dir, now, call, env = process.env, fetcher = fetch, for
   if (!readings.length) return "nothing to send";
   const said2 = JSON.parse(await call(readings));
   const off = said2.on === false;
-  await writeFile3(join8(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
+  await writeFile4(join8(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
   return off ? "off" : "sent";
 }
 function postBehind(dir) {
-  const child = spawn(process.execPath, [process.argv[1], "quota"], { stdio: "ignore", detached: true, windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: dir } });
+  const child = spawn2(process.execPath, [process.argv[1], "quota"], { stdio: "ignore", detached: true, windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: dir } });
   child.on("error", () => void 0);
   child.unref();
 }
@@ -2706,8 +2984,8 @@ function runIdentity(env, session, harness2 = "claude") {
 }
 
 // src/live.ts
-import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir2, readdir as readdir3, readFile as readFile10, rm as rm5 } from "node:fs/promises";
+import { createHash as createHash3 } from "node:crypto";
+import { mkdir as mkdir2, readdir as readdir4, readFile as readFile10, rm as rm5 } from "node:fs/promises";
 import { join as join9 } from "node:path";
 var BEAT_MS = 3e4;
 var SWITCH_MS = 5e3;
@@ -2717,7 +2995,7 @@ var TOOL = /^[\w.:-]{1,64}$/;
 var AGENT = /^[\w.-]{1,64}$/;
 var toolName = (value) => typeof value === "string" && TOOL.test(value) ? value : null;
 var agentOf = (value) => typeof value === "string" && AGENT.test(value) ? value : null;
-var markOf2 = (dir, session, agent) => join9(dir, BEATS, createHash2("sha256").update(`${session}
+var markOf2 = (dir, session, agent) => join9(dir, BEATS, createHash3("sha256").update(`${session}
 ${agent ?? ""}`).digest("hex").slice(0, 24));
 async function beatDue(dir, session, agent, now, tool = null) {
   const mark = markOf2(dir, session, agent);
@@ -2732,7 +3010,7 @@ ${tool ?? ""}`).catch(() => void 0);
   return true;
 }
 async function pruneBeats(dir, now) {
-  const names = await readdir3(join9(dir, BEATS)).catch(() => []);
+  const names = await readdir4(join9(dir, BEATS)).catch(() => []);
   for (const name of names) {
     const path = join9(dir, BEATS, name);
     const last = Number((await readFile10(path, "utf8").catch(() => "0")).split("\n")[0]);
@@ -3100,8 +3378,8 @@ function destinationFor(route, cwd, remote, normalise) {
 }
 
 // src/instructions-cache.ts
-import { createHash as createHash3 } from "node:crypto";
-import { lstat, mkdir as mkdir3, readdir as readdir4, readFile as readFile12, rm as rm6 } from "node:fs/promises";
+import { createHash as createHash4 } from "node:crypto";
+import { lstat, mkdir as mkdir3, readdir as readdir5, readFile as readFile12, rm as rm6 } from "node:fs/promises";
 import { join as join11 } from "node:path";
 var HOOK_ROOM = 9900;
 var SESSION_ROOM = 500;
@@ -3152,13 +3430,13 @@ var MARK_WAIT_MS = 3e3;
 async function signedInAs(dataDir2) {
   const held = await readCredentials(dataDir2).catch(() => null);
   if (!held?.refresh_token || typeof held.client_id !== "string" || !held.client_id) return null;
-  return createHash3("sha256").update(`${held.url}
+  return createHash4("sha256").update(`${held.url}
 ${held.client_id}`).digest("hex").slice(0, 32);
 }
 var folderKey2 = (cwd, owner, dest) => {
   let path = cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   if (/^[a-z]:\//i.test(path)) path = path.toLowerCase();
-  return createHash3("sha256").update(`${owner}
+  return createHash4("sha256").update(`${owner}
 ${dest}
 ${path}`).digest("hex");
 };
@@ -3208,7 +3486,7 @@ var OLD_COPY = /^[0-9a-f]{64}\.json$/;
 async function sweepCopies(dataDir2) {
   const folder = join11(dataDir2, "instructions");
   if (!await ownFolder(dataDir2)) return;
-  for (const name of (await readdir4(folder)).filter((one2) => OLD_COPY.test(one2))) await rm6(join11(folder, name), { force: true }).catch(() => void 0);
+  for (const name of (await readdir5(folder)).filter((one2) => OLD_COPY.test(one2))) await rm6(join11(folder, name), { force: true }).catch(() => void 0);
 }
 async function cachedFor(dataDir2, cwd, dest) {
   if (!cwd || dest === null) return null;
@@ -3268,11 +3546,11 @@ var injectedKey = (cached) => cached && fits(cached.block) ? cached.key : null;
 // src/hook.ts
 var realSource = (session) => sessionSource(process.env, claudeArgs, session);
 var NO_REPLY = "none";
-var replyFile = (dir, session, promptId) => join12(dir, "sessions", `${createHash4("sha256").update(session).digest("hex").slice(0, 32)}.${createHash4("sha256").update(promptId).digest("hex").slice(0, 24)}.reply`);
+var replyFile = (dir, session, promptId) => join12(dir, "sessions", `${createHash5("sha256").update(session).digest("hex").slice(0, 32)}.${createHash5("sha256").update(promptId).digest("hex").slice(0, 24)}.reply`);
 async function setReply(dir, session, promptId, dest) {
   const file = replyFile(dir, session, promptId);
   if (dest === null) return writeAtomic(file, NO_REPLY);
-  await writeFile4(file, dest, { flag: "wx", mode: 384 }).catch(() => void 0);
+  await writeFile5(file, dest, { flag: "wx", mode: 384 }).catch(() => void 0);
 }
 async function replyOf(dir, session, promptId) {
   const text = await readFile13(replyFile(dir, session, promptId), "utf8").catch(() => void 0);
@@ -3304,7 +3582,7 @@ var gitRoot = (cwd) => git(cwd, ["rev-parse", "--show-toplevel"]);
 function normaliseRemote2(url) {
   return url.replace(/^[a-z+]+:\/\//i, "").replace(/^[^/@]*@/, "").replace(/:\d+(?=\/)/, "").replace(/:(?=[^/\d])/, "/").replace(/\.git\/?$/, "").replace(/\/$/, "").toLowerCase();
 }
-var sessionFile = (dir, session) => join12(dir, "sessions", `${createHash4("sha256").update(session).digest("hex").slice(0, 32)}.json`);
+var sessionFile = (dir, session) => join12(dir, "sessions", `${createHash5("sha256").update(session).digest("hex").slice(0, 32)}.json`);
 function* fragments(text, open) {
   let start = text.indexOf(open) + 1;
   if (!start || text.slice(0, start - 1).trim()) return;
@@ -3410,7 +3688,7 @@ async function patchSession(dir, session, change2, startFallback) {
     if (owns && read4.bad !== void 0) {
       const bad = read4.bad;
       const moved = await renameWithRetry(file, file + ".bad", async () => await owns() && await readFile13(file, "utf8") === bad).catch(() => null);
-      if (moved === null) return;
+      if (moved === null) return busy();
       if (!moved) {
         if (!await owns()) return busy();
         read4 = await loadSession(dir, file);
@@ -3442,7 +3720,7 @@ async function pruneSessions(dir, now) {
   if (Number.isFinite(last) && last <= now && now - last < PRUNE_EVERY_MS) return;
   await writeAtomic(mark, String(now));
   const folder = join12(dir, "sessions");
-  for (const name of await readdir5(folder)) {
+  for (const name of await readdir6(folder)) {
     const file = join12(folder, name);
     const modified = await stat6(file).then((info) => info.mtimeMs, () => now);
     if (now - modified > SESSION_MAX_AGE_MS) await rm7(file, { force: true }).catch(() => void 0);
@@ -3465,13 +3743,13 @@ function repoDirs(repoHash, top, cwd) {
   if (!here.startsWith(`${root}/`)) return [];
   const parts = here.slice(root.length + 1).split("/").filter(Boolean);
   const out = [];
-  for (let at = parts.length; at > 0 && out.length < 12; at--) out.push(createHash4("sha256").update(`${repoHash}
+  for (let at = parts.length; at > 0 && out.length < 12; at--) out.push(createHash5("sha256").update(`${repoHash}
 ${parts.slice(0, at).join("/")}`).digest("hex"));
   return out;
 }
 async function repoKeys(cwd, key, remote = gitRemote, root = gitRoot) {
   const [url, top] = cwd ? await Promise.all([remote(cwd), root(cwd)]) : [null, null];
-  const repoHash = url ? createHash4("sha256").update(normaliseRemote2(url)).digest("hex") : null;
+  const repoHash = url ? createHash5("sha256").update(normaliseRemote2(url)).digest("hex") : null;
   const hashed = repoHash ? [repoHash] : [];
   return { repoHash, pin: [...hashed, pathKey(top ?? cwd, key)], candidates: [...hashed, ...ancestors(cwd).map((path) => pathKey(path, key))], dirs: repoDirs(repoHash, top, cwd), remote: url ? normaliseRemote2(url) : null };
 }
@@ -3493,7 +3771,7 @@ async function currentRoute(deps) {
 var sendable = (route, dest) => dest === route.here || Boolean(route.places.find((place) => place.slug === dest)?.reached);
 var partId = (id, index) => {
   const plain = `${id}.${index}`;
-  return plain.length <= 128 ? plain : `${createHash4("sha256").update(id).digest("hex").slice(0, 40)}.${index}`;
+  return plain.length <= 128 ? plain : `${createHash5("sha256").update(id).digest("hex").slice(0, 40)}.${index}`;
 };
 var away = (context) => ({ ...noWork(context), cwd_label: null, repo_hash: null, repo_dirs: void 0 });
 async function fileMessage(dataDir2, raw, screenedText, context, source, key, where2, deps, how = {}) {
@@ -3508,7 +3786,7 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
   const named = how.privateName === true || await namesPrivate(dataDir2, raw);
   const rowOf = (rawText, text, ctx) => promptRowOf(dataDir2, rawText, text, ctx, source, key, how, named);
   const spooled = async (row, dest) => {
-    if (!await spoolRow(dataDir2, row, where2.pauseKeys, dest) && how.must) throw new Error("spool_full");
+    if (!await spoolRow(dataDir2, row, where2.pauseKeys, dest, how.must ? { at } : void 0) && how.must) throw new Error("spool_full");
   };
   const holdWhole = async (why, dest) => {
     const row = await rowOf(raw, screenedText, context);
@@ -3548,11 +3826,13 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
     if (sendable(route, dest)) await spooled(row, dest);
     else await holdRow(dataDir2, { row, pauseKeys: where2.pauseKeys, why: "reach_off", at, dest });
   }
+  const waiting = [];
   for (const part of heldParts) {
     const alone = parts.map((one2) => one2.index === part.index ? { ...one2, dest: "\0held" } : one2);
     const row = { ...await partRow(part.text, { ...away(context), client_prompt_id: partId(context.client_prompt_id, part.index) }), split: { ...mark("\0held"), here: [part.index], rest_reverses: restReverses(alone, "\0held") } };
-    await holdRow(dataDir2, { row, pauseKeys: where2.pauseKeys, why: part.held ?? "mixed", at });
+    waiting.push({ row, pauseKeys: where2.pauseKeys, why: part.held ?? "mixed", at });
   }
+  await holdRows(dataDir2, waiting);
   return { dest: session, split: true };
 }
 function reachOffDest(route, where2) {
@@ -3564,12 +3844,16 @@ async function refileHeld(deps, key) {
   const route = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
   if (!route) return;
   const ready = (entry) => {
-    if (!entry.whole || !entry.where || entry.why === "mixed") return false;
+    if (!entry.whole || !entry.where || entry.why === "mixed" || tooOld(entry.row, deps.now())) return false;
     return "dest" in destinationFor(route, entry.where.cwd, entry.where.remote, normaliseRemote2);
   };
-  for (const entry of await takeHeld(deps.dataDir, deps.now(), ready)) {
+  const now = deps.now();
+  const paused = /* @__PURE__ */ new Map();
+  const keysOf = (entry) => JSON.stringify(entry.pauseKeys);
+  for (const entry of await heldNow(deps.dataDir)) if (ready(entry) && !paused.has(keysOf(entry))) paused.set(keysOf(entry), await isPaused(deps.dataDir, entry.pauseKeys, now));
+  const taken = await takeHeld(deps.dataDir, now, (entry) => ready(entry) && paused.get(keysOf(entry)) === false);
+  for (const entry of taken.entries) {
     const { row } = entry;
-    const restore = () => holdRow(deps.dataDir, entry);
     try {
       const context = { client_prompt_id: row.client_prompt_id, client_session: row.client_session, repo_hash: row.repo_hash, ...row.repo_dirs ? { repo_dirs: row.repo_dirs } : {}, cwd_label: row.cwd_label, model: row.model, at: row.at, ...row.work_item ? { work_item: row.work_item } : {}, ...row.work_request ? { work_request: row.work_request } : {}, ...row.work_home ? { work_home: row.work_home } : {} };
       const where2 = { pauseKeys: entry.pauseKeys, local: entry.where ?? { cwd: "", remote: null }, context };
@@ -3577,14 +3861,15 @@ async function refileHeld(deps, key) {
       const source = row.said_by ?? "person";
       if (row.text === null) {
         const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
-        if (!("dest" in decided) || !await spoolRow(deps.dataDir, workFor(row, decided.dest, route.here), entry.pauseKeys, decided.dest)) await restore();
+        if ("dest" in decided && await spoolRow(deps.dataDir, workFor(row, decided.dest, route.here), entry.pauseKeys, decided.dest, { at: entry.at })) await taken.filed(entry);
         continue;
       }
       await fileMessage(deps.dataDir, row.text, row.text, context, source, key, where2, deps, how);
+      await taken.filed(entry);
     } catch {
-      await restore();
     }
   }
+  await taken.finish();
 }
 var labelOf2 = (folder, list2) => {
   if (!folder) return null;
@@ -4257,8 +4542,8 @@ async function runnerCommand(harness2, dir) {
 }
 
 // src/runner.ts
-import { spawn as spawn2 } from "node:child_process";
-import { lstat as lstat2, mkdir as mkdir5, readdir as readdir6, readFile as readFile18, rename as rename4, rm as rm9, writeFile as writeFile5 } from "node:fs/promises";
+import { spawn as spawn3 } from "node:child_process";
+import { lstat as lstat2, mkdir as mkdir5, readdir as readdir7, readFile as readFile18, rename as rename4, rm as rm9, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname2, join as join16, parse as parse3, resolve as resolve2, sep } from "node:path";
 
@@ -4282,6 +4567,7 @@ var TITLES = {
   environment: "Environment",
   builds: "Builds",
   tags: "Tags",
+  labels: "Labels",
   pages: "Rig pages",
   directions: "Context lines",
   prompts: "Your prompts",
@@ -4291,15 +4577,16 @@ var TITLES = {
   audit: "Rights trail"
 };
 var EXPORT_FORMAT = "commonrig-export";
-var EXPORT_VERSION = 7;
+var EXPORT_VERSION = 8;
 var EXPORT_SPEC_URL = "https://commonrig.com/docs/data/export-format/";
-var MINE_NOTE = "Your own prompts with their replies, and every project, item type, item, request, thread, doc, report, file record, schedule, learning, handover, milestone, checklist, environment record, build, tag, rig page and quota line you can see in this workspace. File bytes download from Files. Report pages are in the JSON.";
+var MINE_NOTE = "Your own prompts with their replies, and every project, item type, item, request, thread, doc, report, file record, schedule, learning, handover, milestone, checklist, environment record, build, tag, shared label, rig page and quota line you can see in this workspace. File bytes download from Files. Report pages are in the JSON.";
 var TEXT_FIELDS = ["description", "verbatim", "body", "plan", "outcome", "summary", "what", "decision", "ask", "text", "reply", "locator", "detail", "changes", "command"];
 var WORKED_OUT = { schedules: ["state"], requests: ["words_from"] };
 var when2 = (value) => typeof value === "number" && value > 0 ? `${new Date(value).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
 function heading(part, row) {
   const num2 = typeof row.ref === "string" ? `${row.ref} ` : typeof row.num === "number" ? `#${row.num} ` : "";
   const title = [row.title, row.name].find((value) => typeof value === "string" && value);
+  if (part === "labels") return `${String(row.path ?? title ?? row.id)} (${String(row.scope ?? "")})`;
   if (part === "prompts") return `Prompt ${String(row.id)}, ${when2(row.at)}`;
   if (part === "doc_versions") return `${typeof row.doc_ref === "string" ? row.doc_ref : `#${String(row.doc_num)}`} version ${String(row.version)}: ${String(row.title ?? "")}`;
   return `${num2}${title ?? (typeof row.id === "string" ? row.id : "")}`.trim() || "Untitled";
@@ -4363,6 +4650,7 @@ var TYPE_OF_PART = {
   environment: "environment",
   builds: "build",
   tags: "tag",
+  labels: "label",
   pages: "page",
   directions: "context",
   prompts: "prompt"
@@ -4462,6 +4750,8 @@ function stem(part, row) {
       return `reports/${Number(row.report_num)}.page-${Number(row.rev)}`;
     case "prompts":
       return `prompts/${Number(row.id)}`;
+    case "labels":
+      return `labels/${Number(row.id)}`;
     case "cards":
       return `learnings/${Number(row.num)}`;
     // Whose, never by id: yours, the workspace's, a project's by its id, someone else's by a short tag an owner's export gives
@@ -4564,7 +4854,7 @@ async function runHarness(harness2, brief, env = {}, dir = runnerDir()) {
   }
   return new Promise((resolve7) => {
     const { command: command2, args } = how;
-    const child = spawn2(command2, args, { stdio: ["pipe", "pipe", "pipe"], shell: harness2 !== "custom" && process.platform === "win32", windowsHide: true, env: { ...process.env, ...env } });
+    const child = spawn3(command2, args, { stdio: ["pipe", "pipe", "pipe"], shell: harness2 !== "custom" && process.platform === "win32", windowsHide: true, env: { ...process.env, ...env } });
     let tail = "";
     const keep = (chunk) => {
       process.stdout.write(chunk);
@@ -4590,7 +4880,7 @@ function readLink(link2) {
   const how = resolverFor(link2.manager, link2.ref);
   if (!how) return Promise.resolve(null);
   return new Promise((done) => {
-    const child = spawn2(how.command, how.args, { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
+    const child = spawn3(how.command, how.args, { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
     let out = "";
     child.stdout.on("data", (chunk) => {
       out += chunk.toString("utf8");
@@ -4639,7 +4929,7 @@ async function writeBrief(dir, record) {
   const folder = join16(dir, "briefs");
   await mkdir5(folder, { recursive: true, mode: 448 });
   const path = join16(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
-  await writeFile5(path, record.brief, { mode: 384 });
+  await writeFile6(path, record.brief, { mode: 384 });
   return path;
 }
 async function execute(dir, handle, harness2, record, io) {
@@ -4683,7 +4973,7 @@ async function exportRefusal(target, runnerDir2) {
     const kind = await lstat2(path).catch((error) => error.code === "ENOENT" ? null : error);
     if (kind === null) continue;
     if (kind instanceof Error || !kind.isDirectory()) return `${path} is not a folder this export can take: name another folder`;
-    const names = await readdir6(path).catch(() => null);
+    const names = await readdir7(path).catch(() => null);
     if (names === null) return `${path} can't be read: name another folder`;
     if (names.length && !names.includes(EXPORT_MARKER)) return `${path} holds files that are not an earlier export (no ${EXPORT_MARKER}): empty it or name another folder`;
   }
@@ -4699,14 +4989,14 @@ async function pullExport(dir, parts, io) {
   const fresh = `${target}.new`;
   await rm9(fresh, { recursive: true, force: true });
   await mkdir5(fresh, { recursive: true, mode: 448 });
-  await writeFile5(join16(fresh, EXPORT_MARKER), "{}", { mode: 384 });
+  await writeFile6(join16(fresh, EXPORT_MARKER), "{}", { mode: 384 });
   const counts = {};
   let written = 0;
   const put = async (path, text) => {
     const file = resolve2(fresh, path);
     if (!file.startsWith(fresh + sep)) return;
     await mkdir5(dirname2(file), { recursive: true, mode: 448 });
-    await writeFile5(file, text, { mode: 384 });
+    await writeFile6(file, text, { mode: 384 });
     written += 1;
   };
   for (const part of parts) {
@@ -4766,7 +5056,7 @@ async function runnerOnce(dir, allowed, io) {
     prompted.add(record.id);
     if (io.ask && harness2 && await io.ask(`  run ${record.id} with ${harness2} now? [y/N] `)) await execute(dir, reply.handle, harness2, record, io);
   }
-  await writeFile5(join16(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
+  await writeFile6(join16(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
   return reply.due.length;
 }
 
@@ -4774,7 +5064,7 @@ async function runnerOnce(dir, allowed, io) {
 import { mkdir as mkdir10, readFile as readFile25, rm as rm12 } from "node:fs/promises";
 
 // src/track.ts
-import { mkdir as mkdir6, readFile as readFile19, writeFile as writeFile6 } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile19, writeFile as writeFile7 } from "node:fs/promises";
 import { join as join17 } from "node:path";
 var MARKS2 = "track-asked.json";
 var MAX_MARKS = 200;
@@ -4794,7 +5084,7 @@ async function readMarks(dir) {
 async function writeMarks(dir, marks) {
   const kept = Object.entries(marks).slice(-MAX_MARKS);
   await mkdir6(dir, { recursive: true });
-  await writeFile6(join17(dir, MARKS2), JSON.stringify(Object.fromEntries(kept)));
+  await writeFile7(join17(dir, MARKS2), JSON.stringify(Object.fromEntries(kept)));
 }
 async function handleTrack(mode, input, deps) {
   const session = conversationId(input);
@@ -4814,8 +5104,8 @@ async function handleTrack(mode, input, deps) {
 }
 
 // src/sweep.ts
-import { execFile as execFile5, spawn as spawn3 } from "node:child_process";
-import { lstat as lstat3, opendir, readFile as readFile20, realpath as realpath2, rm as rm10, rmdir, unlink, writeFile as writeFile7 } from "node:fs/promises";
+import { execFile as execFile5, spawn as spawn4 } from "node:child_process";
+import { lstat as lstat3, opendir, readFile as readFile20, realpath as realpath2, rm as rm10, rmdir, unlink, writeFile as writeFile8 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname2 } from "node:os";
 import { join as join18, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
@@ -4855,7 +5145,7 @@ async function sweepHosts(dir, env = process.env) {
 }
 async function saveSweepHosts(dir, hosts) {
   const names = hosts.map((name) => name.trim()).filter(isArtifactHost).slice(0, 8);
-  await writeFile7(join18(dir, SWEEP_HOSTS), JSON.stringify(names));
+  await writeFile8(join18(dir, SWEEP_HOSTS), JSON.stringify(names));
   return names;
 }
 async function sweepDue(dir, now) {
@@ -4865,13 +5155,13 @@ async function sweepDue(dir, now) {
 async function takeSweep(dir, now) {
   const taken = await withLock(join18(dir, "sweep.lock"), now, async () => {
     if (!await sweepDue(dir, now)) return false;
-    await writeFile7(join18(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
+    await writeFile8(join18(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
     return true;
   });
   return taken === true;
 }
 function sweepBehind(dir) {
-  const child = spawn3(process.execPath, [process.argv[1], "sweep"], { stdio: "ignore", detached: true, windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: dir } });
+  const child = spawn4(process.execPath, [process.argv[1], "sweep"], { stdio: "ignore", detached: true, windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: dir } });
   child.on("error", () => void 0);
   child.unref();
 }
@@ -5042,12 +5332,12 @@ async function runSweep(deps) {
 }
 
 // src/sale-export.ts
-import { createHash as createHash5, randomBytes as randomBytes5 } from "node:crypto";
+import { createHash as createHash6, randomBytes as randomBytes5 } from "node:crypto";
 import { mkdir as mkdir7 } from "node:fs/promises";
 import { join as join21, posix, win32 } from "node:path";
 
 // src/sale-logs.ts
-import { readdir as readdir7, readFile as readFile21, stat as stat7 } from "node:fs/promises";
+import { readdir as readdir8, readFile as readFile21, stat as stat7 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
 import { join as join19 } from "node:path";
 var OTHERS = /* @__PURE__ */ new Set(["other-session", "subagent"]);
@@ -5232,7 +5522,7 @@ function parseCodexLog(text, key) {
 }
 var claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || join19(homedir4(), ".claude");
 var codexHome = (env = process.env) => env.CODEX_HOME || join19(homedir4(), ".codex");
-var list = (dir) => readdir7(dir).catch(() => []);
+var list = (dir) => readdir8(dir).catch(() => []);
 var isDir = (path) => stat7(path).then((info) => info.isDirectory(), () => false);
 async function indexLogs(claude, codex) {
   const found2 = /* @__PURE__ */ new Map();
@@ -5676,7 +5966,7 @@ async function gateSession(session, file, n, gate, installKey2) {
   return { ...outcome, n, output: { lines, records: redactedRecords, project } };
 }
 var filesOf = (n) => [`sessions/${n}.jsonl`, `sessions/${n}.records.json`];
-var sha256 = (text) => createHash5("sha256").update(text).digest("hex");
+var sha256 = (text) => createHash6("sha256").update(text).digest("hex");
 var runIdAt = (now) => `sale-${new Date(now).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}-${randomBytes5(2).toString("hex")}`;
 function reportEntry(one2) {
   const preview = one2.state === "preview";
@@ -5771,12 +6061,12 @@ ${summary.dryRun ? "report" : "package"}: ${summary.folder}`;
 var RELEASE_KEYS = ["MCowBQYDK2VwAyEAi8y0ShXULz6qfSv9l7mpyj8fZqgZO1b00YJwYg6Yozc="];
 
 // src/where.ts
-import { mkdir as mkdir8, readFile as readFile23, realpath as realpath3, rm as rm11, writeFile as writeFile8 } from "node:fs/promises";
+import { mkdir as mkdir8, readFile as readFile23, realpath as realpath3, rm as rm11, writeFile as writeFile9 } from "node:fs/promises";
 import { basename, dirname as dirname4, join as join22, resolve as resolve5 } from "node:path";
 
 // src/release.ts
-import { createHash as createHash6, createPublicKey, verify } from "node:crypto";
-var releaseDigest = (bytes) => createHash6("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
+import { createHash as createHash7, createPublicKey, verify } from "node:crypto";
+var releaseDigest = (bytes) => createHash7("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
 function parseManifest(text) {
   try {
     const value = JSON.parse(text);
@@ -5844,7 +6134,7 @@ async function noteWhere(args) {
   const problem = await launcherProblem(launcher, args.keys);
   const why = problem ?? ((await readCredentials(args.data))?.refresh_token ? null : `not signed in here (${args.data})`);
   if (why) {
-    await mkdir8(args.data, { recursive: true }).then(() => writeFile8(join22(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
+    await mkdir8(args.data, { recursive: true }).then(() => writeFile9(join22(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
     return { wrote: false, why };
   }
   const text = JSON.stringify({ path: launcher, data: args.data });
@@ -5983,7 +6273,7 @@ async function transport(dir) {
 }
 function openBrowser(url) {
   const [command2, ...args] = process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler"] : process.platform === "darwin" ? ["open"] : ["xdg-open"];
-  const child = spawn4(command2, [...args, url], { stdio: "ignore", detached: true });
+  const child = spawn5(command2, [...args, url], { stdio: "ignore", detached: true });
   child.on("error", () => void 0);
   child.unref();
 }
@@ -6165,23 +6455,23 @@ ${authorizeUrl}`);
     console.log("signed out here. Revoke the runner under Agents to end it on the server too");
     return;
   }
-  const once = flags2.includes("--once");
+  const once2 = flags2.includes("--once");
   const loop = flags2.includes("--loop");
   const asked = value(flags2, "--execute");
-  if (!once && !loop || asked !== void 0 && !RUNNER_HARNESSES.includes(asked)) {
+  if (!once2 && !loop || asked !== void 0 && !RUNNER_HARNESSES.includes(asked)) {
     console.log(RUNNER_USAGE);
     process.exitCode = 2;
     return;
   }
   const allowed = asked ?? null;
-  const ask = once && process.stdin.isTTY ? async (question) => {
+  const ask = once2 && process.stdin.isTTY ? async (question) => {
     const lines = createInterface2({ input: process.stdin, output: process.stdout });
     const answer = await new Promise((resolve7) => lines.question(question, resolve7));
     lines.close();
     return /^y(es)?$/i.test(answer.trim());
   } : null;
   const io = { say: (line) => console.log(line), ask };
-  if (once) {
+  if (once2) {
     const seen = await runnerOnce(dir, allowed, io);
     if (seen === 0) console.log("nothing delegated to this runner is ready");
     if (seen < 0) process.exitCode = 1;
@@ -6281,9 +6571,7 @@ async function runDecide(capture, flags2) {
   console.log(answer ?? JSON.stringify({ ok: false, error: "unavailable" }));
 }
 function flushBehind(dir) {
-  const child = spawn4(process.execPath, [process.argv[1], "flush"], { stdio: "ignore", detached: true, windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: dir } });
-  child.on("error", () => void 0);
-  child.unref();
+  flushDetached(dir);
 }
 async function runCodexHook(flags2) {
   const dir = flagValues(flags2, "--data")[0] ?? dataDir();
@@ -6316,13 +6604,16 @@ async function runHook(flags2) {
       if (input.hook_event_name !== "PreToolUse" || !session || !await beatDue(dataDir(), session, agentOf(input.agent_id), Date.now(), toolName(input.tool_name))) return;
     }
     const later = part !== void 0 && part > 1;
-    const work = (async () => handleHook(input, { dataDir: dataDir(), transport: later ? null : await transport(dataDir()), now: Date.now, source: realSource, part, routing: true, beat: beat ? "checked" : false }))();
+    const stopping = input.hook_event_name === "Stop" || input.hook_event_name === "SubagentStop";
+    const deferredStop = stopping && Boolean((await readCredentials(dataDir()).catch(() => null))?.refresh_token);
+    const work = (async () => handleHook(input, { dataDir: dataDir(), transport: later || deferredStop ? null : await transport(dataDir()), deferredCapture: deferredStop, now: Date.now, source: realSource, part, routing: true, beat: beat ? "checked" : false }))();
     const fallback = later ? null : sessionStartFallback(input);
     let timer;
     const out = fallback ? await Promise.race([work, new Promise((done) => {
       timer = setTimeout(() => done(fallback), Math.max(0, START_DEADLINE_MS - performance.now()));
     })]) : await work;
     clearTimeout(timer);
+    if (deferredStop) flushBehind(dataDir());
     if (out) await new Promise((done) => process.stdout.write(out, () => done()));
     if (fallback && out === fallback) process.exit(0);
     if (!later && input.hook_event_name === "UserPromptSubmit") await noteWhere2().catch(() => void 0);
@@ -6447,7 +6738,7 @@ async function runPlace(dir, flags2) {
     if (!held.length) return console.log("nothing held");
     const now = Date.now();
     for (const entry of held) {
-      const head = `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : ""}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old, goes in ${Math.max(0, Math.round((entry.at + HELD_MAX_MS - now) / 864e5))} days`;
+      const head = `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : ""}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old`;
       console.log(first2 === "show" ? `${head}
 ${entry.row.text ?? "[withheld block]"}
 ` : head);
@@ -6467,6 +6758,7 @@ ${entry.row.text ?? "[withheld block]"}
     not_reached: `this helper does not reach ${second}: tick it in its capture reach in the app first`,
     no_such: "no held row by that id",
     spool_full: "the send queue is full: it stays held, try again once it drains",
+    paused: "capture is paused here, so it would not be sent: it stays held, place it once you resume",
     busy: "another hook is using the held rows: try again"
   };
   console.log(said2[out]);
