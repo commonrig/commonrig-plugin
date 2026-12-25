@@ -107,8 +107,44 @@ var SECRET_PATTERNS = [
   /\bBearer\s{1,8}[A-Za-z0-9._~+/-]{20,}=*/g,
   // A public share link's token (ITM-5186): the link is the whole credential, so only its fingerprint is ever kept
   /\/s\/[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,
-  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g,
+  ...gluedTokens()
 ];
+function gluedTokens() {
+  const glued = (source) => new RegExp(source, "g");
+  const mixed = (within) => String.raw`(?=[A-Za-z0-9_-]{0,${within}}[A-Z])(?=[A-Za-z0-9_-]{0,${within}}[a-z])(?=[A-Za-z0-9_-]{0,${within}}[0-9])`;
+  return [
+    glued(String.raw`gh[pous]_${mixed(35)}[A-Za-z0-9]{36}(?![A-Za-z0-9])`),
+    glued(String.raw`ghr_${mixed(75)}[A-Za-z0-9]{76}(?![A-Za-z0-9])`),
+    glued(String.raw`github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}(?![A-Za-z0-9])`),
+    // Long-lived AWS ids after a lower-case word too. Temporary ones (ASIA) never after a letter: region_ASIAPACIFIC... is a name
+    glued(String.raw`(?:(?<![0-9A-Z])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))AKIA[0-9A-Z]{16}(?![0-9A-Z])`),
+    glued(String.raw`(?:(?<![0-9A-Za-z_])|(?<=\\[nrtbf])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))ASIA(?=[0-9A-Z]{0,15}[0-9])[0-9A-Z]{16}(?![0-9A-Z])`),
+    glued(String.raw`xox[abeprs]-(?:[0-9]{1,20}-){1,4}[A-Za-z0-9]{20,}`),
+    glued(String.raw`xoxc-(?:[0-9]{1,20}-){1,4}[A-Za-z0-9]{20,}`),
+    // A cookie, often URL-encoded
+    glued(String.raw`xoxd-(?:[A-Za-z0-9+/=_-]|%(?:2[BbFf]|3[Dd])){20,}`),
+    glued(String.raw`xapp-[0-9]-[A-Z0-9]{6,20}-[0-9]{6,20}-[A-Za-z0-9]{20,}`),
+    // Every token kind right after a \u0022 style escape, whose last digit reads as a word before it
+    ...[
+      "gh[pousr]_[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,8192}\\.[A-Za-z0-9_-]{8,}",
+      "eyJ[A-Za-z0-9_-]{8,4096}\\.eyJ[A-Za-z0-9_-]{8,8192}\\.[A-Za-z0-9_-]{8,}",
+      "sk-[A-Za-z0-9_-]{20,}",
+      "[srp]k_(?:live|test)_[A-Za-z0-9]{16,}",
+      "whsec_[A-Za-z0-9+/=]{16,}",
+      "hv[sbr]\\.[A-Za-z0-9_-]{20,}",
+      "AIza[0-9A-Za-z_-]{35}",
+      "gh[pousr]_[A-Za-z0-9]{30,}",
+      "github_pat_[A-Za-z0-9_]{30,}",
+      "glpat-[A-Za-z0-9_-]{20,}",
+      "npm_[A-Za-z0-9]{30,}",
+      "xox[a-z]-[A-Za-z0-9-]{20,}",
+      "SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}"
+    ].map((source) => glued(`(?<=\\\\u[0-9A-Fa-f]{4})${source}`)),
+    glued(String.raw`sk-ant-(?:api|admin|oat|sid|ort)[0-9]{2}-${mixed(100)}[A-Za-z0-9_-]{80,}`),
+    glued(String.raw`sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_-]{20,200}T3BlbkFJ[A-Za-z0-9_-]{20,}`)
+  ];
+}
 var MARKS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31].map((code) => String.fromCharCode(code));
 
 // ../domain/src/porter.ts
@@ -152,7 +188,7 @@ var RULES = [
   { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s'"]{1,513})/gi, cut: beforeLastAt },
   { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"]{16,256})(?=@)/gi },
   { type: "connection", pattern: /(?<![\w/.-])(?<secret>[\w.-]{1,64}:[^\s:/@'"]{8,128})(?=@[\w-]+(?:\.[a-z]{2,}|:\d))/gi },
-  { type: "connection", pattern: /(?<pre>(?:\s-u\s+|--user[ =]))(?<secret>[^\s:]{1,64}:\S{4,128})/g },
+  { type: "connection", pattern: /(?<pre>(?:\s-u\s+|--user[ =]))(?<secret>[^\s:]{1,64}:\S{4,128})/g, cap: [128, "word"] },
   // GitHub's stateless tokens (ITM-6765): ghs_, the app id, then a JWT with two dots. Ahead of jwt, so it's one github tag
   { type: "github", pattern: token3(String.raw`gh[pousr]_[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{8,4096}`) },
   { type: "jwt", pattern: token3(String.raw`eyJ[A-Za-z0-9_-]{8,4096}\.eyJ[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{8,4096}`) },
@@ -167,10 +203,10 @@ var RULES = [
   { type: "slack", pattern: token3(String.raw`(?:xox[a-z]-[A-Za-z0-9-]{20,}|hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,})`) },
   { type: "sendgrid", pattern: token3(String.raw`SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`) },
   { type: "bearer", pattern: /\b(?<pre>Bearer\s+)(?<secret>[A-Za-z0-9._~+/-]{12,}=*)/gi },
-  { type: "basic", pattern: /\b(?<pre>authorization\s*:\s*(?:basic|token)\s+)(?<secret>\S{6,})/gi },
+  { type: "basic", pattern: /\b(?<pre>authorization\s*:\s*(?:basic|token)\s+)(?<secret>\S{6,})/gi, cap: [Infinity, "word"] },
   { type: "basic", pattern: /\b(?<pre>Basic\s+)(?<secret>[A-Za-z0-9+/]{16,}={0,2})/g },
-  { type: "cookie", pattern: /\b(?<pre>(?:set-)?cookie\s*:\s*)(?<secret>[^\n]{8,2000})/gi },
-  { type: "assignment", pattern: /(?<pre>--(?:password|passwd|pass|token|api-?key|secret)[ =])(?<secret>\S{4,256})/gi },
+  { type: "cookie", pattern: /\b(?<pre>(?:set-)?cookie\s*:\s*)(?<secret>[^\n]{8,2000})/gi, cap: [2e3, "line"] },
+  { type: "assignment", pattern: /(?<pre>--(?:password|passwd|pass|token|api-?key|secret)[ =])(?<secret>\S{4,256})/gi, cap: [256, "word"] },
   {
     type: "assignment",
     // Closing quote must end a value, so an escaped quote and spaces inside stay in the secret
@@ -181,14 +217,78 @@ var RULES = [
     type: "assignment",
     // No start boundary: PGPASSWORD and MY_API_KEY must match
     pattern: new RegExp(String.raw`(?<pre>${WORD}${SEPARATOR}\\{0,6})(?<secret>[^\s"'\\]{6,256})`, "gi"),
-    accept: looksReal
+    accept: looksReal,
+    cap: [256, "word"]
   },
   {
     type: "high-entropy",
     pattern: /(?<pre>(?:key|token|secret|password|credential)\b[^\n]{0,40}?)(?<secret>\b[A-Za-z0-9+_=/-]{24,512})/gi,
-    accept: highEntropy
+    accept: highEntropy,
+    cap: [512, "run"]
   }
 ];
+var SURE_WORD = String.raw`(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|account[_-]?key|credential|auth|[a-z0-9][_-]key)[\w.-]{0,32}`;
+var OPENING = /^(?:\[REDACTED(?::[^\]\s[]{0,64})?\]|\[masked\]|\{\{[^{}]{0,64}\}\})/;
+var CODE = String.raw`(?:\s|\s*(?:\+\s*[A-Za-z_$]|\.\s*\$)[\w$.]{0,40}[\s;,)+(\[]|[);,](?:\s|$))`;
+var CODE_AFTER = new RegExp(`^${CODE}`);
+var quoted = (name, least, not = "(?!)") => [
+  new RegExp(String.raw`(?<pre>${name}(?<quote>["']))(?!${not})(?<secret>(?:\\[^\n]|(?!\k<quote>)[^\n\\]){${least},})`, "gi"),
+  new RegExp(String.raw`(?<pre>${name}(?<esc>\\{1,6})(?<quote>["']))(?!${not})(?<secret>(?:(?!(?<!\\)\k<esc>\k<quote>)[^\n]){${least},})`, "gi")
+];
+var stillReal = (value) => {
+  const head = value.slice(0, 256);
+  const left = head.replace(OPENING, "");
+  return looksReal(left) && (left === head || /[A-Za-z0-9]{4}/.test(left));
+};
+var CAMEL_KEY = "(?:signing|encryption|licen[sc]e|master|client|shared|service|webhook|session|hmac|ssh)key[\\w.-]{0,32}";
+var hasUser = (value) => /^[^\s:]{1,64}:./.test(value);
+var LATE_RULES = [
+  // Two live rules with a little more room, for a tag longer than what it stands for
+  {
+    type: "assignment",
+    pattern: new RegExp(String.raw`(?<pre>${WORD}${SEPARATOR}\\{0,6}(?<quote>["']))(?<secret>[^\n]{4,300}?)(?=\\{0,6}\k<quote>(?:\s|[,;}\])]|$))`, "gi"),
+    accept: (value) => !PLACEHOLDER.test(value)
+  },
+  { type: "high-entropy", pattern: /(?<pre>(?:key|token|secret|password|credential)\b[^\n]{0,60}?)(?<secret>\b[A-Za-z0-9+_=/-]{24,512})/gi, accept: highEntropy, cap: [512, "run"] },
+  // What the first rule leaves of a password with an @ early in it: [tag]@<the rest>@host
+  { type: "connection", pattern: /(?<pre>:\/\/(?:\[masked\]|\[REDACTED:connection:[^\]\s[]{0,64}\])@)(?<secret>[^\s'"/?#@]+(?:@[^\s'"/?#@]+){0,8}|[^\s'"@]{200,})(?=@)/g },
+  ...quoted(String.raw`(?:\s-u\s+|--user[ =])`, 4).map((pattern) => ({ type: "connection", pattern, accept: hasUser })),
+  ...quoted(String.raw`(?:set-)?cookie\\{0,6}["']\s*[:=]\s*`, 8).map((pattern) => ({ type: "cookie", pattern, accept: stillReal })),
+  ...quoted(CAMEL_KEY + SEPARATOR, 6, CODE).map((pattern) => ({ type: "assignment", pattern, accept: (value) => stillReal(value) })),
+  // A bare value with a sign escaped in it, as a shell writes one (abc\$def)
+  { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${WORD}${SEPARATOR})(?<secret>(?:\\[$!@#%^&*()~+=-]|[^\s"'\\]){6,256})`, "gi"), accept: (value) => value.includes("\\") && stillReal(value), cap: [256, "word"] },
+  // A Slack cookie's rest: the rule above stops at its first sign, plain or URL-encoded
+  { type: "slack", pattern: /(?:\[REDACTED:slack:[^\]\s[]{0,64}\]|\[masked\])(?:%(?:2[BbFf]|3[Dd])[A-Za-z0-9+/=_-]*)+/g },
+  { type: "slack", pattern: /(?:\[REDACTED:slack:[^\]\s[]{0,64}\]|(?<=\bd=)\[masked\])[+/=_](?:[A-Za-z0-9+/=_-]|%(?:2[BbFf]|3[Dd]))*/g },
+  // Quoted values the rules above leave whole: past 256, never closed, or closed before a full stop or a backtick
+  ...quoted(WORD + SEPARATOR, 200, CODE).map((pattern) => ({ type: "assignment", pattern, accept: (value) => value.replace(OPENING, "") !== "" })),
+  // Not one that opens on a blank or a sign: that quote closed a string of code (base + "&token=" + token)
+  ...quoted(SURE_WORD + SEPARATOR, 6, CODE).map((pattern) => ({ type: "assignment", pattern, accept: (value) => stillReal(value) })),
+  // A quoted option whose first word was too short for the rule above
+  ...quoted("--(?:password|passwd|pass|token|api-?key|secret)[ =]", 4, CODE).map((pattern) => ({ type: "assignment", pattern, accept: (value) => value.replace(OPENING, "") !== "" })),
+  // One whose name the rules above spent on the name before it (auth:, then password: x on the next line)
+  { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${WORD}${SEPARATOR}\\{0,6})(?!(?:(?:\[REDACTED(?::[^\]\s[]{0,64})?\]|\[masked\])?[,;&])?[\w.-]{0,32}?${WORD}(?:\\{0,6}["'])?\s{0,8}[:=])(?<secret>[^\s"'\\]{6,256})`, "gi"), accept: stillReal, cap: [256, "word"] },
+  // A bare value once more, for what sits right behind a masked one or a placeholder (token=[masked]&client_secret=x)
+  { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${WORD}${SEPARATOR}\\{0,6})(?<secret>[^\s"'\\]{6,256})`, "gi"), accept: stillReal, cap: [256, "word"] },
+  // A connection string far into a long url, whose password holds a slash (never a port and its path), and any password past 256
+  { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"]{0,256}:(?!\d{1,5}[/?#])[^\s@'"]{4,512})(?=@)/gi },
+  { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"]{0,256}:[^\s/@'"]{200,})(?=@)/gi }
+];
+var NEXT_VALUE = String.raw`[^\S\n]*(?:(\\{1,6})(["'])(?:(?!(?<!\\)\1\2)[^\n])*|"(?:\\[^\n]|[^\n"\\])*|'(?:\\[^\n]|[^\n'\\])*|[^\s"']+)?`;
+var SIGN = "(?::=|=>|->|%3[Dd]|[:=])";
+var TAILS = {
+  word: String.raw`[^\s"']*`,
+  line: String.raw`[^\n]*`,
+  run: "[A-Za-z0-9+/=_-]*",
+  '"': String.raw`(?:\\[^\n]|[^\n"\\])*`,
+  "'": String.raw`(?:\\[^\n]|[^\n'\\])*`,
+  next: NEXT_VALUE,
+  '\\"': String.raw`(?:(?!(?<!\\)\\")[^\n])*`,
+  "\\'": String.raw`(?:(?!(?<!\\)\\')[^\n])*`
+};
+var TAIL_AT = Object.fromEntries(Object.entries(TAILS).map(([kind, source]) => [kind, new RegExp(source, "y")]));
+var NAMED = `(?:${WORD}|(?:set-)?cookie)`;
+var NEXT_NAME = new RegExp(String.raw`(?:^|[^A-Za-z])[\w.-]{0,32}?${NAMED}(?:\\{0,6}["'])?${SIGN}$`, "i");
 
 // ../domain/src/shell-slips.ts
 var MAX_NESTING = 3;
@@ -686,7 +786,7 @@ function parseCheck(text) {
       return null;
   }
 }
-var NAMED = { mdash: String.fromCodePoint(8212), ndash: String.fromCodePoint(8211), amp: "&", lt: "<", gt: ">", quot: '"', nbsp: " " };
+var NAMED2 = { mdash: String.fromCodePoint(8212), ndash: String.fromCodePoint(8211), amp: "&", lt: "<", gt: ">", quot: '"', nbsp: " " };
 var WORD_CHAR = /[\p{L}\p{N}]/u;
 function holdsWord(text, word) {
   const openEdge = !WORD_CHAR.test(word[0]);
@@ -1098,6 +1198,10 @@ var TOPICS = [
 ];
 var KNOWN_WORDS = /* @__PURE__ */ new Set([...Object.values(CATEGORY_WORDS).flat(), ...TOPICS.flatMap((topic) => topic.words.filter((word) => !word.includes(" ")))]);
 
+// src/route.ts
+var ROUTE_FRESH_MS = 2 * 6e4;
+var ROUTE_STALE_MS = 60 * 6e4;
+
 // src/transport.ts
 function assertSafeUrl(url) {
   const { protocol, hostname: hostname2 } = new URL(url);
@@ -1124,6 +1228,7 @@ async function recordDrop(dir, reason, count = 1) {
   if (size >= DROP_MAX_BYTES) return;
   await append(dir, [{ drop: reason, count }]);
 }
+var SPOOL_TIDY_BYTES = 1024 * 1024;
 var HELD_LEFT_MS = 10 * 6e4;
 var HELD_SENT_MS = 28 * 24 * 60 * 6e4;
 var HELD_RETRY_MS = 60 * 6e4;
