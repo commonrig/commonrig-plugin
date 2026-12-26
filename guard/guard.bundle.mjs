@@ -274,6 +274,55 @@ var LATE_RULES = [
   { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"]{0,256}:(?!\d{1,5}[/?#])[^\s@'"]{4,512})(?=@)/gi },
   { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"]{0,256}:[^\s/@'"]{200,})(?=@)/gi }
 ];
+var PASSWORD_WORD = "(?:password|passwd|passphrase|pwd|secret)";
+var ODD_WORD = `(?!author(?!i[sz]))${SURE_WORD}`;
+var BARE = String.raw`(?:[^\s"'\\]|(?<![([{,=:+>])["'](?=[A-Za-z0-9!@#$%^&*_~-])(?![^\s"']{1,64}["']\s{0,4}[,)\]])|\\(?![nrt]|u[0-9A-Fa-f]{4})(?=[A-Za-z0-9]))`;
+var LONG = "(?!(?:no|skip|without|ask|prompt|show|hide|reset)-)(?:[a-z0-9]{1,24}[-_]){1,4}";
+var LONG_OPTION = `--${LONG}(?:password|passwd|pass|token|api-?key|access-?key|secret)`;
+var ANY_TAG = /\[(?:masked|REDACTED:[^\]\s[]{0,64})\]/g;
+var untagged = (value) => value.replace(ANY_TAG, "");
+var tagsAlike = (value) => value.replace(ANY_TAG, "[masked]");
+var unquoted = (value) => stillReal(value.replace(/["'\\]/g, ""));
+var NOT_ODD = /^(?:(?:[A-Za-z]:|\.{0,2}|%\w{1,32}%)\\|\/[\^(\\[]|[rbfu]{1,2}["']|[\w\\]{1,128}:(?::class\b|\[(?:masked|REDACTED))|(?:&|\w{1,32}<&?)'(?:static|[a-z])[,>]{0,3}$|\$@?"[A-Za-z]{1,32}$|[\w.-]{1,64}(?:\\[\w.-]{1,64}){1,16}\.[a-z]\w{0,4}$)/i;
+var looksOdd = (value) => /["'\\]/.test(value.replace(OPENING, "")) && !NOT_ODD.test(value) && unquoted(value);
+function shortSecret(run2) {
+  const bare = run2.replace(/[.:)\]}]+$/, "");
+  if (/^(?:\d+(?:ms|[smhdwy])|md5|sha\d+|u?int\d{0,2}|[uif]\d{1,2})$/i.test(bare)) return null;
+  return bare.length >= 3 && /[A-Za-z]/.test(bare) && /[\d!@#$%^&*]/.test(bare) ? bare : null;
+}
+var itemsOf = (list) => untagged(list).match(/[^"'\\\s,]+/g) ?? [];
+var SETTING = /^(?:(?:min|max|size|between|digits):\d+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,})$/;
+var listsSecret = (list) => itemsOf(list).some((item) => item.length >= 6 && !SETTING.test(item) && /[A-Za-z]/.test(item) && /[\d=!@#$%^&*]/.test(item));
+var ORDINARY = /^(?:[@./-]{0,3}\d?[A-Za-z]+\d{0,3}(?:[-_./:][A-Za-z]*\d{0,4})*|#[0-9a-f]{3,8}|[\d.]{1,8}(?:px|r?em|%|m?s)|https?:\/\/[^@?#]+|<?[\w.+-]+@[\w.-]+>?)$/i;
+var listsKey = (list) => listsSecret(itemsOf(list).filter((item) => !ORDINARY.test(item)).join(" "));
+var optionSecret = (value) => {
+  const left = untagged(value);
+  return left.trim() !== "" && !PLACEHOLDER.test(left) && !/^[\w-]{0,64}pass(?:word|wd)?$/i.test(left) && (!/\s/.test(left) || /\d/.test(left));
+};
+var ITEMS = [['"', String.raw`(?:\\[^\n]|[^"\\\n])`], ["'", String.raw`(?:\\[^\n]|[^'\\\n])`], [String.raw`\\"`, String.raw`(?:(?!\\")[^\n])`]];
+var listed = (name) => ITEMS.map(([quote, inside]) => new RegExp(String.raw`(?<pre>${name}\[\s{0,200}${quote})(?<secret>${inside}*(?:${quote}\s{0,200},\s{0,200}${quote}${inside}*)*)`, "gi"));
+var paired = (option) => ITEMS.map(([quote, inside]) => new RegExp(String.raw`(?<pre>${option}${quote},\s{0,200}${quote})(?!-)(?<secret>${inside}{4,})`, "gi"));
+var ODD_RULES = [
+  // A bare value with a quote or a backslash inside it
+  { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${ODD_WORD}${SEPARATOR})(?<secret>(?!["'])${BARE}{4,256})`, "gi"), accept: looksOdd, cap: [256, "word"] },
+  { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${LONG_OPTION}[ =])(?<secret>(?!["'-])${BARE}{4,256})`, "gi"), accept: unquoted, cap: [256, "word"] },
+  ...quoted(`${LONG_OPTION}[ =]`, 4, CODE).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: stillReal })),
+  ...paired(`--(?:${LONG})?(?:password|passwd|pass)`).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: optionSecret })),
+  ...paired(`--(?:${LONG})?(?:token|api-?key|access-?key|secret)`).map((pattern) => ({ type: "assignment", pattern, accept: (value) => optionSecret(value) && !/\s/.test(value) && /[\d=!@#$%^&*]/.test(untagged(value)) })),
+  ...listed(PASSWORD_WORD + String.raw`[\w.-]{0,32}` + SEPARATOR).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: listsSecret })),
+  ...listed(ODD_WORD + SEPARATOR).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: listsKey })),
+  // Not a `cookie` tag: more of the line follows, and the live cookie rule would read on from the tag's own `cookie:`
+  ...listed(String.raw`(?:set-)?cookie(?:\\{0,6}["'])?\s{0,8}[:=]\s{0,8}`).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: listsSecret })),
+  // A long quoted value that opens on a blank, where the name starts a word or is quoted whole, so no string of code closed there
+  ...quoted(String.raw`(?:(?<![^\s{,;(])[\w.-]{0,32}?${ODD_WORD}|["'][\w.-]{0,32}?${ODD_WORD}\\{0,6}["'])\s{0,8}[:=]\s{0,8}`, 100).map((pattern) => ({ type: "assignment", phrase: true, pattern, accept: (value) => tagsAlike(value).length >= 200 && /^\s+(?![+.&|?:,;)%\s])/.test(value) && /(?=\S{0,64}\d)[^\s"']{8}/.test(untagged(value)) })),
+  // A connection password with a quote in it, whatever slashes it holds. Never a port, or a tag, whose colon only
+  // a helper's has
+  { type: "connection", pattern: /\b(?<pre>[a-z][a-z0-9+.-]{1,30}:\/\/)(?<secret>[^\s:/@'"[]{0,64}:(?!\d{1,5}[/?#"'])(?:[^\s@"']|["'](?=[A-Za-z0-9!$%^&*_~/-])){1,256})(?=@)/gi, accept: (value) => /["']/.test(value) },
+  // A bearer token with a pipe in it: an id, a pipe, then the token. The rule above may have taken what comes before the pipe
+  { type: "bearer", pattern: /\b(?<pre>Bearer\s{1,8})(?<secret>(?:\[REDACTED:[^\]\s[]{0,64}\]|\[masked\])?[A-Za-z0-9._~+/-]{0,512}\|[A-Za-z0-9._~+/|-]{4,}=*)/gi, accept: (value) => OPENING.test(value) || /\d/.test(value) },
+  // A short password: its name is all that tells it. A type of its own, as what follows it is no part of it (TAG_TAIL)
+  { type: "short", pattern: new RegExp(String.raw`(?<pre>${PASSWORD_WORD}[\w.-]{0,32}(?:\\{0,6}["'])?[^\S\n]{0,8}(?::=|=>|[:=])[^\S\n]{0,8}\\{0,6}["']?)(?<secret>[A-Za-z0-9][^\s"'\\&,;]{2,8})(?=[\s"'\\&,;]|$)`, "gi"), cut: shortSecret }
+];
 var NEXT_VALUE = String.raw`[^\S\n]*(?:(\\{1,6})(["'])(?:(?!(?<!\\)\1\2)[^\n])*|"(?:\\[^\n]|[^\n"\\])*|'(?:\\[^\n]|[^\n'\\])*|[^\s"']+)?`;
 var SIGN = "(?::=|=>|->|%3[Dd]|[:=])";
 var TAILS = {
@@ -1066,8 +1115,11 @@ var CLOSE_OUTS = [
 var CHATTER = /* @__PURE__ */ new Set([...STATUS_WORDS, ...CLOSE_OUTS, ...CLOSE_OUTS.map((words) => `please ${words}`), ...CLOSE_OUTS.map((words) => `${words} please`)]);
 var MASK_WINDOW = 24 * 1024;
 var NOTICE_TAGS = ["system-reminder", "side-sessions-event"];
+var CODEX_CONTEXT_TAGS = ["environment_context", "user_instructions", "user_shell_command", "turn_aborted", "permissions"];
+var CODEX_NOTICE_TAGS = [...NOTICE_TAGS, ...CODEX_CONTEXT_TAGS];
 var MESSAGE_TAGS = ["task-notification", "cross-session-message", "teammate-message", "agent-message"];
 var ANY_OPENER = new RegExp(`^<(?:${[...NOTICE_TAGS, ...MESSAGE_TAGS].join("|")})[\\s>]`);
+var CODEX_OPENER = new RegExp(`^<(?:${[...CODEX_NOTICE_TAGS, ...MESSAGE_TAGS].join("|")})[\\s>]`);
 var escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var REASON_START = "(?:CLI login expired|no result |ended in error \\(|final message says '|\\d+ background subagent|inbox has asks|result file has no|no reason given)";
 var ERROR_TEXT = `(?:[^;()\\n]|;(?! ${REASON_START})|\\([^()\\n]{0,80}\\)){0,160}`;
@@ -1149,6 +1201,9 @@ var CONFIRM_ID_ANY = new RegExp(CONFIRM_ID, "gi");
 // ../domain/src/auto-settle.ts
 var CLAIMS_RELEASE_MAX_HOURS = 24 * 14;
 
+// ../domain/src/accept-own.ts
+var OUTSIDE_AGED_MS = 24 * 60 * 60 * 1e3;
+
 // ../domain/src/close-intent.ts
 var POLITE = String.raw`(?:(?:please|pls|ok|okay|yes|thanks|go ahead and)[, ]+)*`;
 var VERB = String.raw`(?:close|tick off|sign off)`;
@@ -1197,6 +1252,11 @@ var TOPICS = [
   { tag: "css", words: ["css", "layout", "responsive"], bundle: "Web apps" }
 ];
 var KNOWN_WORDS = /* @__PURE__ */ new Set([...Object.values(CATEGORY_WORDS).flat(), ...TOPICS.flatMap((topic) => topic.words.filter((word) => !word.includes(" ")))]);
+
+// ../domain/src/workspace-key.ts
+var QUALIFIED_BODY = "([a-z0-9][a-z0-9-]{0,63}):((?!ses-)[a-z]{3}-[1-9]\\d{0,14})";
+var QUALIFIED_ID = new RegExp(`^${QUALIFIED_BODY}$`, "i");
+var QUALIFIED_IN_TEXT = new RegExp(`(?<![a-z0-9-])${QUALIFIED_BODY}(?![a-z0-9])`, "gi");
 
 // src/route.ts
 var ROUTE_FRESH_MS = 2 * 6e4;
@@ -1509,6 +1569,24 @@ async function connectDevice(options) {
 // src/codex.ts
 import { execFile } from "node:child_process";
 import { isAbsolute, posix, win32 } from "node:path";
+
+// src/agent-source.ts
+var WALK = 16;
+var CODEX_NAME = "codex(?:-(?:x86_64|aarch64)-[a-z0-9_-]+)?";
+var CODEX_MATCH = `$o.Name -match '^${CODEX_NAME}(\\.exe)?$'`;
+var JETBRAINS = "(?:idea|pycharm|webstorm|rider|goland|clion|phpstorm|rubymine|datagrip|rustrover|studio)";
+var EDITOR = new RegExp(String.raw`[\\/](?:${JETBRAINS}(?:64)?|code|code-insiders|cursor|windsurf|claude-desktop|Visual Studio Code\.app[\\/].*|Cursor\.app[\\/].*|Windsurf\.app[\\/].*|Code Helper.*|\.(?:vscode|cursor|windsurf)-server(?:-insiders)?[\\/].*[\\/]node)$`);
+var SHARED = "--managed-daemon";
+var CODEX_LINE = new RegExp(String.raw`^(?:\S*/)?${CODEX_NAME}(?=\s|$)|^(?!\S*/s?bin/\S+\s)/(?:(?! /| -).)*/${CODEX_NAME}(?=\s|$)`);
+var CODEX_EXE = new RegExp(String.raw`^((?:(?! -).)*?[\\/]${CODEX_NAME}|${CODEX_NAME})(?=\s|$)`);
+var CLAUDE_MATCH = "$o.Name -match '^claude(\\.exe)?$' -or $o.CommandLine -match 'claude-(code|agent-sdk)[\\\\/]cli\\.m?js'";
+var APP_MATCH = `$n -match '^(explorer|Code|Code - Insiders|Cursor|Windsurf|devenv|${JETBRAINS}64)\\.exe$' -or "$($o.ExecutablePath)" -match '\\\\WindowsApps\\\\[^\\\\]+\\\\app\\\\[^\\\\]+$|\\\\AnthropicClaude\\\\'`;
+var WINDOWS_SHIM = String.raw`\\(scoop\\shims|chocolatey\\bin)\\`;
+var windowsWalk = (pid, match = CLAUDE_MATCH) => `$p = ${pid}; $f = $false; $t = $true; $b = ''; for ($i = 0; $i -lt ${WALK} -and $p -gt 0; $i++) { try { $o = [wmi]"Win32_Process.Handle='$p'"; $n = $o.Name } catch { $t = "$($_.Exception.GetBaseException().ErrorCode)" -eq 'NotFound'; break }; if (-not $n) { break }; if ($b -and $o.CreationDate -gt $b) { break }; $b = $o.CreationDate; if (-not $f) { if (${match}) { $f = $true; $l = $o.CommandLine; [Console]::Out.Write($l + [char]0) } } elseif (${APP_MATCH}) { [Console]::Out.Write('app '); break } elseif (${CODEX_MATCH}) { [Console]::Out.Write($(if ("$($o.ExecutablePath)" -match '${WINDOWS_SHIM}') { 'wrapper ' } else { 'codex ' })) } elseif ($n -match '^(claude|node|bun)(\\.exe)?$' -and (${CLAUDE_MATCH})) { [Console]::Out.Write('claude ') } elseif ($n -match '^(cmd|powershell|pwsh|node)\\.exe$') { [Console]::Out.Write('shell ') } else { [Console]::Out.Write('other ') }; $p = [int]$o.ParentProcessId }; if ($f -and $t -and $i -lt ${WALK}) { [Console]::Out.Write('top') }`;
+var WINDOWS_SKIP = String.raw`^(?!.*\s--remote[\s=])("[^"]*"|\S+)\s+((-[mcCpsai]|--(model|config|cd|profile|sandbox|ask-for-approval|image|add-dir|enable|disable|local-provider|remote))\s+("[^"]*"|[^"\s]\S*)\s+|(?!(-[mcCpsai]|--(model|config|cd|profile|sandbox|ask-for-approval|image|add-dir|enable|disable|local-provider|remote))\s)-\S+\s+)*(app-server|exec|e|review|mcp-server)(\s|$)|^"?[^"]*\\WindowsApps\\[^\\"]+\\app\\codex\.exe("|\s|$)|^("[^"]*"|\S+)\s+--type=`;
+var WINDOWS_TERMINALS = `if ($f -and $l -match ' app-server .*${SHARED}') { [Console]::Out.Write([char]1); $me = [Diagnostics.Process]::GetCurrentProcess().SessionId; foreach ($c in @(([wmisearcher]"SELECT ProcessId, Name, CommandLine, SessionId FROM Win32_Process WHERE Name LIKE 'codex%'").Get())) { $o = $c; if (-not (${CODEX_MATCH}) -or $c.CommandLine -match '${WINDOWS_SKIP}' -or (-not $c.CommandLine -and $c.SessionId -ne $me)) { continue }; ${windowsWalk("$c.ProcessId", CODEX_MATCH)}; if (-not $f -and -not $t) { [Console]::Out.Write([char]0) }; [Console]::Out.Write([char]1) }; [Console]::Out.Write('all') }`;
+
+// src/codex.ts
 var str = (value) => typeof value === "string" && value ? value : null;
 var folderKey = (path) => {
   const clean = path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -1521,6 +1599,7 @@ function inScope(cwd, top, roots) {
   const here = folderKey(cwd);
   return [...wanted].some((root) => here === root || here.startsWith(`${root}/`));
 }
+var META_BYTES = 1024 * 1024;
 var SHELL = /(^|[\\/])(bash|sh|zsh|powershell|pwsh|cmd)(\.exe)?$/i;
 var POWERSHELL = /(^|[\\/])(powershell|pwsh)(\.exe)?$/i;
 var PATCH_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/;
