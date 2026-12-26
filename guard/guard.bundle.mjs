@@ -983,21 +983,22 @@ function judgeLocal(check, call) {
 }
 
 // ../domain/src/ai-marks.ts
-var CHECKED = "2026-12-12";
-var provider = (id, name, letters, match, terms) => ({ id, name, letters, kind: "provider", maker: id, match, logo: "letter", terms, checked: terms ? CHECKED : null });
+var CHECKED = "2026-12-26";
+var provider = (id, name, letters, match, terms, checked = terms ? CHECKED : null) => ({ id, name, letters, kind: "provider", maker: id, match, logo: "letter", terms, checked });
 var harness = (id, name, letters, maker) => ({ id, name, letters, kind: "harness", maker, match: [], logo: "letter", terms: null, checked: null });
 var UNKNOWN_MARK = "unknown";
 var AI_MARKS = [
   provider("anthropic", "Anthropic", "A", ["claude", "opus", "sonnet", "haiku", "fable", "mythos", "anthropic"], "https://www.anthropic.com/legal/trademark-guidelines"),
   provider("openai", "OpenAI", "O", ["gpt", "openai", "chatgpt", "codex", "o1", "o3", "o4", "davinci"], "https://openai.com/brand"),
-  provider("xai", "xAI", "X", ["grok", "xai", "x-ai"], "https://x.ai/legal/brand-guidelines"),
+  // Its page refused to be read on 26 Dec, so the earlier day stands
+  provider("xai", "xAI", "X", ["grok", "xai", "x-ai"], "https://x.ai/legal/brand-guidelines", "2026-12-12"),
   provider("openrouter", "OpenRouter", "OR", ["openrouter"], "https://openrouter.ai/brand"),
-  provider("google", "Google", "G", ["gemini", "gemma", "google"], "https://partnermarketinghub.withgoogle.com"),
-  provider("deepseek", "DeepSeek", "DS", ["deepseek"], "https://platform.deepseek.com"),
+  provider("google", "Google", "G", ["gemini", "gemma", "google"], "https://partnermarketinghub.withgoogle.com/support/faq/"),
+  provider("deepseek", "DeepSeek", "DS", ["deepseek"], "https://cdn.deepseek.com/policies/zh-CN/deepseek-terms-of-use.html"),
   provider("mistral", "Mistral AI", "Mi", ["mistral", "mistralai", "mixtral", "codestral", "devstral", "magistral", "ministral", "pixtral"], "https://mistral.ai/brand"),
-  provider("meta", "Meta", "Me", ["llama", "meta-llama"], "https://www.meta.com/brand/resources"),
+  provider("meta", "Meta", "Me", ["llama", "meta-llama"], "https://www.meta.com/brand/resources/meta/company-brand/"),
   provider("moonshot", "Moonshot AI", "K", ["kimi", "moonshot", "moonshotai"], "https://www.kimi.ai/policies/logo-usage-terms"),
-  provider("qwen", "Qwen", "Q", ["qwen", "qwq", "alibaba"], null),
+  provider("qwen", "Qwen", "Q", ["qwen", "qwq", "alibaba"], "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-terms-of-use-alibaba-cloud-international-website-terms-of-use"),
   provider("typesafe", "TypeSafe", "TS", ["typesafe", "jev"], null),
   provider("subq", "Subquadratic", "SQ", ["subq", "subquadratic"], null),
   harness("claude-code", "Claude Code", "CC", "anthropic"),
@@ -1478,7 +1479,10 @@ async function writeAtomic(file, text, allowed) {
   await writeFile3(temp, text, { mode: 384 });
   let written = false;
   try {
-    written = await renameWithRetry(temp, file, allowed);
+    written = await renameWithRetry(temp, file, allowed).catch((error) => {
+      if (allowed && error.code === "ENOENT") return false;
+      throw error;
+    });
     if (allowed) return written;
   } finally {
     if (!written) await rm3(temp, { force: true });
@@ -1943,7 +1947,11 @@ var ENV_WORD = String.raw`CLAUDE_PLUGIN_(?:DATA|OPTION_WORKSPACE_URL)=(?:"[^"]*"
 var GUARD_PATH = String.raw`(?:"(?:[^"]*[\\/])?guard\.mjs"|'(?:[^']*[\\/])?guard\.mjs'|(?:[^\s"']*[\\/])?guard\.mjs)`;
 var CONNECT = String.raw`connect(?:\s+(?:https?://[^\s"'()]+|--no-browser|--loopback))*`;
 var OWN_COMMAND = new RegExp(String.raw`^\s*(?:${ENV_WORD})*node(?:\.exe)?\s+${GUARD_PATH}\s+(?:off|on|status|refresh(?:\s+--say)?|${CONNECT}|disconnect)\s*$`);
-var isOwnCommand = (command2) => Boolean(command2) && !/[;&|`\n#<>]|\$\(/.test(command2) && OWN_COMMAND.test(command2);
+var isOwnCommand = (command2) => {
+  if (!command2 || /[`\n]|\$\(|\$\{(?!\w+\})/.test(command2) || !OWN_COMMAND.test(command2)) return false;
+  const bare = /\\"|['\u2018-\u201F]/.test(command2) ? command2 : command2.replace(/"[^"]*"/g, '""');
+  return !/[;&|#<>]/.test(bare);
+};
 var denied = (decision, reason) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } });
 async function preTool(dir, input, now) {
   if (await switchedOff(dir)) return { out: null, stale: false };
