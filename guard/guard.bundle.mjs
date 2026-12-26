@@ -6,7 +6,7 @@ import { join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/auth.ts
-import { createHash, randomBytes } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile as readFile4, rm as rm4 } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -38,17 +38,31 @@ async function renameRetry(from, to) {
     }
   }
 }
-async function release(path, owner) {
+async function moveOff(path, owner) {
   if (await token(path) !== owner) return false;
   const moved = `${path}.${randomUUID()}`;
   try {
     await renameRetry(path, moved);
-    const ours = await token(moved) === owner;
+    const held = await token(moved);
+    const ours = held === null || held === owner;
     if (!ours) await link(moved, path);
     await rm(moved, { force: true, maxRetries: 5, retryDelay: 20 });
     return ours;
   } catch {
     return false;
+  }
+}
+async function reclaim(path, owner, staleMs) {
+  const guard = `${path}.reclaim`;
+  if (!await writeFile(guard, owner, { flag: "wx", mode: 384 }).then(() => true, () => false)) {
+    const left = await stat(guard).then((info) => info.mtimeMs, () => Date.now());
+    if (Date.now() - left > staleMs) await rm(guard, { force: true }).catch(() => void 0);
+    return false;
+  }
+  try {
+    return await moveOff(path, owner);
+  } finally {
+    await rm(guard, { force: true, maxRetries: 5, retryDelay: 20 }).catch(() => void 0);
   }
 }
 async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, patienceMs = PATIENCE_MS } = {}) {
@@ -57,17 +71,18 @@ async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, p
   while (Date.now() - started < patienceMs) {
     const acquired = await writeFile(path, owner, { flag: "wx", mode: 384 }).then(() => true, () => false);
     if (acquired) {
+      const since = Date.now();
       try {
         return await fn(async () => await token(path) === owner);
       } finally {
-        await release(path, owner);
+        await (Date.now() - since < staleMs / 2 ? moveOff(path, owner) : reclaim(path, owner, staleMs));
       }
     }
     const current = now + Date.now() - started;
     const modified = await stat(path).then((info) => info.mtimeMs, () => current);
     if (current - modified > staleMs) {
       const stale = await readFile(path, "utf8").catch(() => null);
-      if (stale !== null && await stat(path).then((info) => info.mtimeMs === modified, () => false) && await release(path, stale)) continue;
+      if (stale !== null && await stat(path).then((info) => info.mtimeMs === modified, () => false) && await reclaim(path, stale, staleMs)) continue;
     }
     const left = patienceMs - (Date.now() - started);
     if (left <= 0) break;
@@ -77,11 +92,12 @@ async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, p
 }
 
 // src/pause.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { readdir as readdir2, readFile as readFile3, rename as rename3, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
 
 // src/spool.ts
-import { appendFile, readdir, readFile as readFile2, rename as rename2, rm as rm2, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { createHash, randomUUID as randomUUID2 } from "node:crypto";
+import { appendFile, open, readdir, readFile as readFile2, rename as rename2, rm as rm2, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { join } from "node:path";
 
 // ../domain/src/claims.ts
@@ -291,7 +307,7 @@ function shortSecret(run2) {
   return bare.length >= 3 && /[A-Za-z]/.test(bare) && /[\d!@#$%^&*]/.test(bare) ? bare : null;
 }
 var itemsOf = (list) => untagged(list).match(/[^"'\\\s,]+/g) ?? [];
-var SETTING = /^(?:(?:min|max|size|between|digits):\d+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,})$/;
+var SETTING = /^(?:(?:min|max|size|between|digits):\d+|(?:not_)?regex:\/(?=\S*[[(^])(?!\S*(?=[A-Za-z]{0,40}\d)(?=\d{0,40}[A-Za-z])[A-Za-z\d]{6})\S*|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,})$/;
 var listsSecret = (list) => itemsOf(list).some((item) => item.length >= 6 && !SETTING.test(item) && /[A-Za-z]/.test(item) && /[\d=!@#$%^&*]/.test(item));
 var ORDINARY = /^(?:[@./-]{0,3}\d?[A-Za-z]+\d{0,3}(?:[-_./:][A-Za-z]*\d{0,4})*|#[0-9a-f]{3,8}|[\d.]{1,8}(?:px|r?em|%|m?s)|https?:\/\/[^@?#]+|<?[\w.+-]+@[\w.-]+>?)$/i;
 var listsKey = (list) => listsSecret(itemsOf(list).filter((item) => !ORDINARY.test(item)).join(" "));
@@ -302,6 +318,67 @@ var optionSecret = (value) => {
 var ITEMS = [['"', String.raw`(?:\\[^\n]|[^"\\\n])`], ["'", String.raw`(?:\\[^\n]|[^'\\\n])`], [String.raw`\\"`, String.raw`(?:(?!\\")[^\n])`]];
 var listed = (name) => ITEMS.map(([quote, inside]) => new RegExp(String.raw`(?<pre>${name}\[\s{0,200}${quote})(?<secret>${inside}*(?:${quote}\s{0,200},\s{0,200}${quote}${inside}*)*)`, "gi"));
 var paired = (option) => ITEMS.map(([quote, inside]) => new RegExp(String.raw`(?<pre>${option}${quote},\s{0,200}${quote})(?!-)(?<secret>${inside}{4,})`, "gi"));
+var STAND_IN = /^(?:\$\{\{.*\}\}|\$\{[\w.]+\}|\$env:\w+|\$\(.*|%[A-Z0-9_]+%|\{[^{}]*\}|\*+|\.{3,}|[\d.]*:?\d+:\d+(?:\/(?:tcp|udp))?)$/;
+var saysOne = (value) => {
+  const left = untagged(value).trim();
+  if (left.length > 256) return true;
+  const bare = left.replace(/^\\{0,6}["']|\\{0,6}["']$/g, "");
+  return bare.replace(/[`.,;:)]+$/, "").length >= 3 && !PLACEHOLDER.test(bare) && !STAND_IN.test(bare);
+};
+var IN_ESCAPED = String.raw`(?:(?!(?<!\\)\k<esc>\k<quote>)[^\n])`;
+var SHELL_WORD = String.raw`(?!\\{0,6}["'](?:${CODE}|[)\]},;]{1,3}(?:[\s,;]|$)))(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:[^'\n]|'\\'')*'|(?<esc>\\{1,6})(?<quote>["'])(?:(?=[A-Za-z0-9])${IN_ESCAPED}*(?:\k<esc>\k<quote>)?|${IN_ESCAPED}*\k<esc>\k<quote>)|["'][A-Za-z0-9][^"'\n]*|(?:(?![\x60|;&<>])${BARE}|\\[^\nA-Za-z0-9"'])+)`;
+var ESCAPED_PART = String.raw`\\{1,6}["'](?=[A-Za-z0-9])[^"'\\\n]*\\{1,6}["']`;
+var GOES_ON = String.raw`(?!(?<=["'])[,)\]}])`;
+var joined = (quotes) => {
+  const parts = [...quotes].map((quote) => quote === '"' ? String.raw`"(?:\\[^\n]|[^"\\\n])*"` : String.raw`'[^'\n]*'`);
+  return String.raw`(?!\\{1,6}["'])(?:${parts.join("|")}|${GOES_ON}(?:[^\s"'\\\x60|;&<>]|${ESCAPED_PART}|\\'(?=')|\\["'](?=[A-Za-z0-9])|\\(?![nrt]|u[0-9A-Fa-f]{4})[^\n"'])|[${quotes}][A-Za-z0-9][^"'\n]*)+`;
+};
+var RUNS_ON = String.raw`(?:${GOES_ON}(?:${ESCAPED_PART}|(?![\x60|;&<>])${BARE}))*`;
+var NOT_BETWEEN = String.raw`(?!["'][\s,:;()[\]{}]{1,8}["'])`;
+var ESCAPED_BLANK = String.raw`(?<esc>\\{1,6})(?<quote>["'])(?=[ \t])${IN_ESCAPED}+\k<esc>\k<quote>`;
+var commanded = (program, option, word) => new RegExp(String.raw`(?<pre>(?<![\w.-])${program}(?:\.exe)?(?![\w.-])(?:\\\r?\n|[^\r\n|;&]){0,200}?[ \t]${option})(?<secret>${word})`, "g");
+var MYSQL = "(?:mysql(?:dump|admin|import|show|check|pump)?|mariadb(?:-dump|-admin)?)";
+var IDENTIFIED = String.raw`\bIDENTIFIED\s{1,8}(?:WITH\s{1,8}[\w"'\x60]{1,64}\s{1,8})?(?:BY|AS)\s{1,8}(?:PASSWORD\s{1,8})?`;
+var SQL_CODE = String.raw`(?:\s{0,8}(?:(?:[+&%]|\|\|)\s{0,8}[A-Za-z_$][\w$.]{0,40}(?:[\s;,)+(\[&|]|$)|\.\s{0,8}\$|[);,](?:\s|$))|["']\s{0,4}[+.,;)])`;
+var inSql = (line2) => line2 === null || /IDENTIFIED/.test(line2) || /\b(?:(?:create|alter)\s+(?:user|role)|grant)\b|^\s*identified/i.test(line2);
+var blockOf = (name) => new RegExp(
+  String.raw`(?<=^|\n)(?<pre>(?<indent>[ \t]{0,64})(?:-[ \t]{1,4}){0,2}["']?[\w.-]{0,64}?${name}["']?[ \t]{0,8}:[ \t]{1,8}[|>][-+\d]{0,2}[ \t]{0,8}(?:#[^\n]{0,200})?\r?\n(?:[ \t]{0,200}\r?\n){0,20}(?<deep>\k<indent>[ \t]{1,64}))(?<secret>\S[^\n]*(?:\n(?:[ \t]*\r?\n)*\k<deep>[^\n]*)*)`,
+  "gi"
+);
+var COMMANDS = [
+  ["sshpass", "-p[ \\t]{0,4}"],
+  [String.raw`(?:docker|podman|helm)(?:\.exe)?(?:[ \t]{1,4}registry)?[ \t]{1,4}login`, "-p[ \\t]{1,4}"],
+  ["redis-cli", "(?:-a|--pass)[ \\t]{1,4}"],
+  // Glued only: after a blank mysql reads a database's name there and asks for the password
+  [MYSQL, "-p"]
+];
+var closedBefore = (value, before) => {
+  const line2 = before();
+  return line2 === null || ['"', "'"].every((quote) => !value.includes(quote) || !stillOpen(line2, quote));
+};
+var escapedBefore = (value, before) => {
+  const line2 = before();
+  const [, slashes = "", quote = ""] = /^(\\+)(["'])/.exec(value) ?? [];
+  return line2 === null || (line2.match(new RegExp(`(?<!\\\\)\\\\{${slashes.length}}${quote}`, "g"))?.length ?? 0) % 2 === 0;
+};
+var NAMED_RULES = [
+  // A quote inside a string is that string's end or a part of the word: read with both kinds, then by each that is not open
+  ...COMMANDS.flatMap(([program, option]) => [
+    ...[`"'`, "'", '"'].map((quotes) => ({ type: "short", phrase: true, pattern: commanded(program, option, joined(quotes)), accept: (value, before) => saysOne(value) && closedBefore(value, before) })),
+    { type: "short", phrase: true, pattern: commanded(program, option, ESCAPED_BLANK), accept: (value, before) => saysOne(value) && escapedBefore(value, before) },
+    { type: "short", phrase: true, pattern: commanded(program, option, NOT_BETWEEN + SHELL_WORD + RUNS_ON), accept: saysOne }
+  ]),
+  ...[["'", String.raw`(?:\\[^\n]|''|[^'\\\n])+`], ['"', String.raw`(?:\\[^\n]|""|[^"\\\n])+`], [String.raw`(?<esc>\\{1,6})(?<quote>["'])`, `${IN_ESCAPED}+`]].map(([quote, inside]) => ({
+    type: "short",
+    phrase: true,
+    pattern: new RegExp(`(?<pre>${IDENTIFIED}${quote})(?!${SQL_CODE})(?<secret>${inside})`, "gi"),
+    accept: (value, before) => saysOne(value) && inSql(before())
+  })),
+  { type: "short", phrase: true, pattern: new RegExp(String.raw`(?<pre><(?:[\w.-]{1,32}:)?[\w.-]{0,32}?(?:${PASSWORD_WORD}|passcode)\d{0,2}(?:\s[^<>\n]{0,200})?>\s{0,64})(?<secret><!\[CDATA\[[^\n]{1,512}?\]\]>|[^\s<][^<\n]{2,})(?=(?:\r?\n[ \t]{0,64})?<\\?\/[\w.:-]{0,65}?(?:${PASSWORD_WORD}|passcode)\d{0,2}\s{0,8}>)`, "gi"), accept: saysOne },
+  { type: "short", phrase: true, pattern: blockOf(`(?:${PASSWORD_WORD}|passcode)[\\w.-]{0,32}`), cut: (run2) => run2.trimEnd(), accept: (value) => value.split("\n").some(saysOne) },
+  // Under a name that holds other things too (token, auth), one unbroken value that reads as a key
+  { type: "short", pattern: blockOf(ODD_WORD), cut: (run2) => run2.trimEnd(), accept: (value) => !/\s/.test(value) && stillReal(value) }
+];
 var ODD_RULES = [
   // A bare value with a quote or a backslash inside it
   { type: "assignment", pattern: new RegExp(String.raw`(?<pre>${ODD_WORD}${SEPARATOR})(?<secret>(?!["'])${BARE}{4,256})`, "gi"), accept: looksOdd, cap: [256, "word"] },
@@ -321,7 +398,52 @@ var ODD_RULES = [
   // A bearer token with a pipe in it: an id, a pipe, then the token. The rule above may have taken what comes before the pipe
   { type: "bearer", pattern: /\b(?<pre>Bearer\s{1,8})(?<secret>(?:\[REDACTED:[^\]\s[]{0,64}\]|\[masked\])?[A-Za-z0-9._~+/-]{0,512}\|[A-Za-z0-9._~+/|-]{4,}=*)/gi, accept: (value) => OPENING.test(value) || /\d/.test(value) },
   // A short password: its name is all that tells it. A type of its own, as what follows it is no part of it (TAG_TAIL)
-  { type: "short", pattern: new RegExp(String.raw`(?<pre>${PASSWORD_WORD}[\w.-]{0,32}(?:\\{0,6}["'])?[^\S\n]{0,8}(?::=|=>|[:=])[^\S\n]{0,8}\\{0,6}["']?)(?<secret>[A-Za-z0-9][^\s"'\\&,;]{2,8})(?=[\s"'\\&,;]|$)`, "gi"), cut: shortSecret }
+  { type: "short", pattern: new RegExp(String.raw`(?<pre>${PASSWORD_WORD}[\w.-]{0,32}(?:\\{0,6}["'])?[^\S\n]{0,8}(?::=|=>|[:=])[^\S\n]{0,8}\\{0,6}["']?)(?<secret>[A-Za-z0-9][^\s"'\\&,;]{2,8})(?=[\s"'\\&,;]|$)`, "gi"), cut: shortSecret },
+  ...NAMED_RULES
+];
+var stillOpen = (line2, quote) => (line2.match(quote === "'" ? /(?<!\\)(?:(?<!\w)'|'(?!\w))/g : /(?<!\\)"/g)?.length ?? 0) % 2 === 1;
+var SECRET_TAG = String.raw`\[(?:masked|REDACTED:[^\]\s[]{0,64})\]`;
+var CLOSED = String.raw`(?=\k<quote>(?:[\s,;)\]}]|$))`;
+var FIRST_TAG = String.raw`(?<!${SECRET_TAG}[^\S\n]{1,8}(?::=|%3[Dd]|=|:)[^\S\n]{0,8})${SECRET_TAG}`;
+var CHOICE = new RegExp(String.raw`\?\s{0,8}${SECRET_TAG}[^\S\n]{1,8}:[^\S\n]{0,8}["']?$`);
+var DIGIT_OR_SIGN = /[\d!@#$%^&*]/;
+var LAST_RULES = [
+  // The later words of a quoted option value that opens like code (--password "+Ab9x,foo bar"): the quote that ends them
+  // closes no string its line opened, as its opening half went with the first word. Never the next option
+  ...['"', "'"].map((quote) => ({
+    type: "assignment",
+    pattern: new RegExp(String.raw`(?<pre>--(?:${LONG})?(?:password|passwd|pass|token|api-?key|access-?key|secret)[ =]${SECRET_TAG}[^\S\n]{0,8})(?<secret>[^\n"'\\]{1,256})(?=(?<quote>${quote})(?:[\s,;)\]}]|$))`, "gi"),
+    accept: (value, before) => {
+      const line2 = before();
+      return line2 !== null && !stillOpen(line2, quote) && untagged(value).trim() !== "" && !/(?:^|\s)-/.test(value);
+    }
+  })),
+  // The same value whole, where no rule took its first word. A string of code closed there, and its line holds the opening half
+  {
+    type: "assignment",
+    pattern: new RegExp(String.raw`(?<pre>--(?:${LONG})?(?:password|passwd|pass|token|api-?key|access-?key|secret)[ =](?<quote>["']))(?=${CODE})(?<secret>(?:\\[^\n]|(?!\k<quote>)[^\n\\]){4,256})${CLOSED}`, "gi"),
+    accept: (value, before) => {
+      const line2 = before();
+      return line2 !== null && stillOpen(line2, line2.at(-1)) && /\d/.test(untagged(value)) && !/[+.&]\s*$/.test(value);
+    }
+  },
+  // The next field's value where its name went with the one before: KEY=x;Password = y. Never a call, or the other half of a choice (a ? b : c)
+  {
+    type: "assignment",
+    pattern: new RegExp(String.raw`(?<pre>${FIRST_TAG}[^\S\n]{1,8}(?::=|%3[Dd]|=(?![=>])|:)[^\S\n]{0,8})(?<secret>[^\s"'\\\[]{3,256})(?=[\s"'\\]|$)`, "g"),
+    accept: (value, before) => /[A-Za-z]/.test(value) && DIGIT_OR_SIGN.test(value) && !/^[\w$.]{1,64}\(/.test(value) && !PLACEHOLDER.test(value) && !CHOICE.test(before() ?? ""),
+    cap: [256, "word"]
+  },
+  // The same in quotes, and glued to the tag where a length limit fell inside the next field's name: there never one a
+  // bracket or a comma follows, a call's own words (key = headers.get('x')). The quote opens a value
+  ...[[String.raw`[^\S\n]{1,8}(?::=|%3[Dd]|=|:)[^\S\n]{0,8}`, CLOSED], ["", String.raw`(?=\k<quote>(?:[\s;}]|$))`]].map(([sign, closed]) => ({
+    type: "assignment",
+    pattern: new RegExp(String.raw`(?<pre>${FIRST_TAG}${sign}(?<quote>["']))(?<secret>[^\s"'\\,;:)\]}][^\n"'\\]{3,256})${closed}`, "g"),
+    accept: (value, before) => {
+      const line2 = before();
+      return line2 !== null && stillOpen(line2, line2.at(-1)) && (DIGIT_OR_SIGN.test(untagged(value)) || untagged(value) !== value) && !PLACEHOLDER.test(value) && !CHOICE.test(line2);
+    }
+  }))
 ];
 var NEXT_VALUE = String.raw`[^\S\n]*(?:(\\{1,6})(["'])(?:(?!(?<!\\)\1\2)[^\n])*|"(?:\\[^\n]|[^\n"\\])*|'(?:\\[^\n]|[^\n'\\])*|[^\s"']+)?`;
 var SIGN = "(?::=|=>|->|%3[Dd]|[:=])";
@@ -343,9 +465,9 @@ var NEXT_NAME = new RegExp(String.raw`(?:^|[^A-Za-z])[\w.-]{0,32}?${NAMED}(?:\\{
 var MAX_NESTING = 3;
 var SEPARATORS = /* @__PURE__ */ new Set([";", "&&", "||", "|", "&", "\n"]);
 var DQ_ESCAPED = /* @__PURE__ */ new Set(["$", "`", '"', "\\", "\n"]);
-function matchParen(text, open) {
+function matchParen(text, open2) {
   let level = 0;
-  for (let j = open; j < text.length; j++) {
+  for (let j = open2; j < text.length; j++) {
     if (text[j] === "(") level++;
     else if (text[j] === ")" && --level === 0) return j;
   }
@@ -1258,6 +1380,25 @@ var QUALIFIED_BODY = "([a-z0-9][a-z0-9-]{0,63}):((?!ses-)[a-z]{3}-[1-9]\\d{0,14}
 var QUALIFIED_ID = new RegExp(`^${QUALIFIED_BODY}$`, "i");
 var QUALIFIED_IN_TEXT = new RegExp(`(?<![a-z0-9-])${QUALIFIED_BODY}(?![a-z0-9])`, "gi");
 
+// src/never-send.ts
+var LETTER = new RegExp("[\\u1100-\\u115f][\\u1160-\\u11a7][\\u11a8-\\u11ff]?|[\\uac00-\\ud7a3][\\u11a8-\\u11ff]|\\P{M}\\p{M}*|\\p{M}+", "gu");
+
+// src/instructions-cache.ts
+var HOOK_ROOM = 9900;
+var SESSION_ROOM = 760;
+var PATH_ROOM = 260;
+var PARTS2 = 6;
+function leadText(day, cutPath) {
+  const cut = cutPath === null ? "" : ` Cut here for room: the whole copy is in ${cutPath.length > PATH_ROOM ? "the helper's instructions folder" : cutPath}, and start sends it whole.`;
+  return `CommonRig's instructions for this folder, as start last sent them (${day}), from the helper's own copy. start says if they changed.${cut}`;
+}
+var labelText = (part, parts) => `Part ${part} of ${parts} of CommonRig's instructions: one block split at line ends, and the parts may arrive in any order, so read them in part order.`;
+var fenced = (text) => `[instructions]
+${text}
+[/instructions]`;
+var PART_ROOM = HOOK_ROOM - SESSION_ROOM - (leadText("2026-01-01", "x".repeat(PATH_ROOM)).length + 1) - (labelText(PARTS2, PARTS2).length + 1) - fenced("").length;
+var CONTEXT_ROOM = PARTS2 * PART_ROOM;
+
 // src/route.ts
 var ROUTE_FRESH_MS = 2 * 6e4;
 var ROUTE_STALE_MS = 60 * 6e4;
@@ -1274,13 +1415,38 @@ var BATCH_BYTES = 256 * 1024;
 var STALE_CLAIM_MS = 5 * 6e4;
 var USAGE_BATCH_BYTES = 512 * 1024;
 var SPOOL = "spool.jsonl";
+var CLAIM = "spool.sending.";
 var LOCK = "spool.lock";
 var HELD_ROLL_BYTES = 1024 * 1024;
 var LOCK_WAIT_MS = 15;
+var EARLY_MS = [15e3, 6e4, 2 * STALE_CLAIM_MS];
+async function appendLines(path, text) {
+  let whole2 = false;
+  const file = await open(path, "r").catch((error) => {
+    whole2 = error.code === "ENOENT";
+    return null;
+  });
+  if (file) {
+    try {
+      const { size } = await file.stat();
+      whole2 = !size || (await file.read(Buffer.alloc(1), 0, 1, size - 1)).buffer[0] === 10;
+    } catch {
+    } finally {
+      await file.close().catch(() => void 0);
+    }
+  }
+  await appendFile(path, whole2 ? text : `
+${text}`, { mode: 384 });
+}
 async function append(dir, entries) {
-  const write = () => appendFile(join(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
-`).join(""), { mode: 384 }).then(() => true);
-  if (!await withLock(join(dir, LOCK), Date.now(), write, LOCK_WAIT_MS)) await write();
+  const write = () => appendLines(join(dir, SPOOL), entries.map((entry) => `${JSON.stringify(entry)}
+`).join("")).then(() => true);
+  if (await withLock(join(dir, LOCK), Date.now(), write, LOCK_WAIT_MS)) return;
+  const aside = join(dir, `spool.${randomUUID2()}.tmp`);
+  await writeFile2(aside, entries.map((entry) => `${JSON.stringify(entry)}
+`).join(""), { mode: 384 });
+  await utimes(aside, /* @__PURE__ */ new Date(0), /* @__PURE__ */ new Date(0));
+  await rename2(aside, join(dir, `${CLAIM}${randomUUID2()}`));
 }
 var DROP_MAX_BYTES = SPOOL_MAX_BYTES + 256 * 1024;
 async function recordDrop(dir, reason, count = 1) {
@@ -1308,7 +1474,7 @@ async function renameWithRetry(from, to, allowed) {
   }
 }
 async function writeAtomic(file, text, allowed) {
-  const temp = `${file}.${randomUUID2()}.tmp`;
+  const temp = `${file}.${randomUUID3()}.tmp`;
   await writeFile3(temp, text, { mode: 384 });
   let written = false;
   try {
@@ -1333,6 +1499,9 @@ async function readCredentials(dir) {
   return parsed && typeof parsed.url === "string" ? parsed : null;
 }
 var save = (dir, credentials) => writeAtomic(join2(dir, FILE), JSON.stringify(credentials));
+async function saveSignIn(dir, credentials) {
+  if (!await withLock(join2(dir, LOCK2), Date.now(), () => save(dir, credentials).then(() => true), void 0, { patienceMs: 15e3 })) await save(dir, credentials);
+}
 var plainFailure = (error, url) => {
   const name = error?.name;
   const host = URL.canParse(url) ? new URL(url).host : "the workspace";
@@ -1356,7 +1525,8 @@ async function accessToken(dir, now, fetcher = fetch) {
   if (valid) return valid;
   return withLock(join2(dir, LOCK2), now, async (owns) => {
     const saveRefresh = async (next) => {
-      const written = await writeAtomic(join2(dir, FILE), JSON.stringify(next), owns);
+      const stands = async () => await owns() && (await readCredentials(dir))?.client_id === next.client_id;
+      const written = await writeAtomic(join2(dir, FILE), JSON.stringify(next), stands);
       if (!written) await recordDrop(dir, "auth_busy").catch(() => void 0);
       return written;
     };
@@ -1453,7 +1623,7 @@ async function connect(options) {
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirect,
-      code_challenge: b64url(createHash("sha256").update(verifier).digest()),
+      code_challenge: b64url(createHash2("sha256").update(verifier).digest()),
       code_challenge_method: "S256",
       state,
       scope,
@@ -1471,7 +1641,7 @@ async function connect(options) {
       if (!response.ok) throw new Error(`sign-in refused: ${response.status}`);
       const reply = await response.json();
       if (!reply.access_token || !reply.refresh_token) throw new Error("sign-in gave no token");
-      await save(options.dir, { url: options.url, token_endpoint: endpoints.token, client_id: clientId, refresh_token: reply.refresh_token, access_token: reply.access_token, expires_at: now() + (reply.expires_in ?? 0) * 1e3 });
+      await saveSignIn(options.dir, { url: options.url, token_endpoint: endpoints.token, client_id: clientId, refresh_token: reply.refresh_token, access_token: reply.access_token, expires_at: now() + (reply.expires_in ?? 0) * 1e3 });
       back.answer?.(200, "Signed in. You can close this tab.");
     } catch (error) {
       back.answer?.(500, "Sign-in did not finish, so nothing was saved. Close this tab and run connect again.");
@@ -1481,6 +1651,11 @@ async function connect(options) {
     server.close();
     server.closeIdleConnections();
   }
+}
+async function tokenOf(dir, held, now, fetcher = fetch) {
+  const token4 = await accessToken(dir, now, fetcher);
+  const saved = await readCredentials(dir);
+  return saved?.client_id === held.client_id && saved.url === held.url ? token4 : null;
 }
 var sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var DEVICE_REDIRECT = "http://127.0.0.1/callback";
@@ -1508,7 +1683,7 @@ async function connectDevice(options) {
       response_type: "code",
       client_id: clientId,
       redirect_uri: DEVICE_REDIRECT,
-      code_challenge: b64url(createHash("sha256").update(verifier).digest()),
+      code_challenge: b64url(createHash2("sha256").update(verifier).digest()),
       code_challenge_method: "S256",
       state,
       scope: ask.scope,
@@ -1560,7 +1735,7 @@ async function connectDevice(options) {
     const reply = await response.json();
     if (!reply.access_token || !reply.refresh_token) throw new Error(`sign-in gave no token for ${one.ask.label}`);
     await mkdir(one.ask.dir, { recursive: true, mode: 448 });
-    await save(one.ask.dir, { url: options.url, token_endpoint: endpoints.token, client_id: one.clientId, refresh_token: reply.refresh_token, access_token: reply.access_token, expires_at: now() + (reply.expires_in ?? 0) * 1e3, scope: reply.scope ?? one.ask.scope });
+    await saveSignIn(one.ask.dir, { url: options.url, token_endpoint: endpoints.token, client_id: one.clientId, refresh_token: reply.refresh_token, access_token: reply.access_token, expires_at: now() + (reply.expires_in ?? 0) * 1e3, scope: reply.scope ?? one.ask.scope });
     done.push(one.ask.label);
   }
   return done;
@@ -1582,7 +1757,8 @@ var CODEX_EXE = new RegExp(String.raw`^((?:(?! -).)*?[\\/]${CODEX_NAME}|${CODEX_
 var CLAUDE_MATCH = "$o.Name -match '^claude(\\.exe)?$' -or $o.CommandLine -match 'claude-(code|agent-sdk)[\\\\/]cli\\.m?js'";
 var APP_MATCH = `$n -match '^(explorer|Code|Code - Insiders|Cursor|Windsurf|devenv|${JETBRAINS}64)\\.exe$' -or "$($o.ExecutablePath)" -match '\\\\WindowsApps\\\\[^\\\\]+\\\\app\\\\[^\\\\]+$|\\\\AnthropicClaude\\\\'`;
 var WINDOWS_SHIM = String.raw`\\(scoop\\shims|chocolatey\\bin)\\`;
-var windowsWalk = (pid, match = CLAUDE_MATCH) => `$p = ${pid}; $f = $false; $t = $true; $b = ''; for ($i = 0; $i -lt ${WALK} -and $p -gt 0; $i++) { try { $o = [wmi]"Win32_Process.Handle='$p'"; $n = $o.Name } catch { $t = "$($_.Exception.GetBaseException().ErrorCode)" -eq 'NotFound'; break }; if (-not $n) { break }; if ($b -and $o.CreationDate -gt $b) { break }; $b = $o.CreationDate; if (-not $f) { if (${match}) { $f = $true; $l = $o.CommandLine; [Console]::Out.Write($l + [char]0) } } elseif (${APP_MATCH}) { [Console]::Out.Write('app '); break } elseif (${CODEX_MATCH}) { [Console]::Out.Write($(if ("$($o.ExecutablePath)" -match '${WINDOWS_SHIM}') { 'wrapper ' } else { 'codex ' })) } elseif ($n -match '^(claude|node|bun)(\\.exe)?$' -and (${CLAUDE_MATCH})) { [Console]::Out.Write('claude ') } elseif ($n -match '^(cmd|powershell|pwsh|node)\\.exe$') { [Console]::Out.Write('shell ') } else { [Console]::Out.Write('other ') }; $p = [int]$o.ParentProcessId }; if ($f -and $t -and $i -lt ${WALK}) { [Console]::Out.Write('top') }`;
+var WINDOWS_SHELL_RUN = String.raw`^("[^"]*"|[^"\s]\S*)(\s+(--(rcfile|init-file)|[-+][oO])\s+("[^"]*"|[^"\s]\S*)|\s+(?!(--(rcfile|init-file)|[-+][oO])\s|-[a-zA-Z]*c(\s|$))-\S+)*\s+(-[a-zA-Z]*c(\s|$)|(?!("[^"]*[\\/]|\S*[\\/]|")?(claude|codex)(\.sh)?"?(\s|$))[^-\s])`;
+var windowsWalk = (pid, match = CLAUDE_MATCH) => `$p = ${pid}; $f = $false; $t = $true; $b = ''; for ($i = 0; $i -lt ${WALK} -and $p -gt 0; $i++) { try { $o = [wmi]"Win32_Process.Handle='$p'"; $n = $o.Name } catch { $t = "$($_.Exception.GetBaseException().ErrorCode)" -eq 'NotFound'; break }; if (-not $n) { break }; if ($b -and $o.CreationDate -gt $b) { break }; $b = $o.CreationDate; if (-not $f) { if (${match}) { $f = $true; $l = $o.CommandLine; [Console]::Out.Write($l + [char]0) } } elseif (${APP_MATCH}) { [Console]::Out.Write('app '); break } elseif (${CODEX_MATCH}) { [Console]::Out.Write($(if ("$($o.ExecutablePath)" -match '${WINDOWS_SHIM}') { 'wrapper ' } else { 'codex ' })) } elseif ($n -match '^(claude|node|bun)(\\.exe)?$' -and (${CLAUDE_MATCH})) { [Console]::Out.Write('claude ') } elseif ($n -match '^(cmd|powershell|pwsh|node)\\.exe$' -or ($n -match '^(ba|da|z|k)?sh\\.exe$' -and $o.CommandLine -match '${WINDOWS_SHELL_RUN}')) { [Console]::Out.Write('shell ') } else { [Console]::Out.Write('other ') }; $p = [int]$o.ParentProcessId }; if ($f -and $t -and $i -lt ${WALK}) { [Console]::Out.Write('top') }`;
 var WINDOWS_SKIP = String.raw`^(?!.*\s--remote[\s=])("[^"]*"|\S+)\s+((-[mcCpsai]|--(model|config|cd|profile|sandbox|ask-for-approval|image|add-dir|enable|disable|local-provider|remote))\s+("[^"]*"|[^"\s]\S*)\s+|(?!(-[mcCpsai]|--(model|config|cd|profile|sandbox|ask-for-approval|image|add-dir|enable|disable|local-provider|remote))\s)-\S+\s+)*(app-server|exec|e|review|mcp-server)(\s|$)|^"?[^"]*\\WindowsApps\\[^\\"]+\\app\\codex\.exe("|\s|$)|^("[^"]*"|\S+)\s+--type=`;
 var WINDOWS_TERMINALS = `if ($f -and $l -match ' app-server .*${SHARED}') { [Console]::Out.Write([char]1); $me = [Diagnostics.Process]::GetCurrentProcess().SessionId; foreach ($c in @(([wmisearcher]"SELECT ProcessId, Name, CommandLine, SessionId FROM Win32_Process WHERE Name LIKE 'codex%'").Get())) { $o = $c; if (-not (${CODEX_MATCH}) -or $c.CommandLine -match '${WINDOWS_SKIP}' -or (-not $c.CommandLine -and $c.SessionId -ne $me)) { continue }; ${windowsWalk("$c.ProcessId", CODEX_MATCH)}; if (-not $f -and -not $t) { [Console]::Out.Write([char]0) }; [Console]::Out.Write([char]1) }; [Console]::Out.Write('all') }`;
 
@@ -1832,11 +2008,11 @@ var SCOPE2 = "rules offline_access";
 var REFRESH_TIMEOUT_MS = 3e3;
 var REPORT_ROWS = 100;
 var dataDir = () => process.env.CLAUDE_PLUGIN_DATA || join4(homedir(), ".commonrig-guard");
-async function callTool(dir, url, name, args) {
-  assertSafeUrl(url);
-  const token4 = await accessToken(dir, Date.now());
+async function callTool(dir, held, name, args) {
+  assertSafeUrl(held.url);
+  const token4 = await tokenOf(dir, held, Date.now());
   if (!token4) throw new Error("not signed in");
-  const response = await fetch(url, {
+  const response = await fetch(held.url, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
@@ -1855,11 +2031,11 @@ async function callTool(dir, url, name, args) {
 async function refresh(dir) {
   const held = await readCredentials(dir);
   if (!held) return false;
-  const rules = cleanRules(await callTool(dir, held.url, "rules_pull", {}));
+  const rules = cleanRules(await callTool(dir, held, "rules_pull", {}));
   if (!rules) return false;
   await saveCopy(dir, rules, Date.now());
   const rows = await takeEvents(dir);
-  for (let at = 0; at < rows.length; at += REPORT_ROWS) await callTool(dir, held.url, "rule_report", { rows: rows.slice(at, at + REPORT_ROWS) });
+  for (let at = 0; at < rows.length; at += REPORT_ROWS) await callTool(dir, held, "rule_report", { rows: rows.slice(at, at + REPORT_ROWS) });
   await sentEvents(dir);
   return true;
 }

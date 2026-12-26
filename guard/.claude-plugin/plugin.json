@@ -1,7 +1,7 @@
 {
   "name": "commonrig-guard",
   "displayName": "CommonRig guard",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Checks your workspace's own rules before a command or edit runs, on this machine. CommonRig runs nothing.",
   "author": {
     "name": "CommonRig"
