@@ -1542,11 +1542,11 @@ function maskMain(raw, installKey2, options = {}) {
     redactions[type] = (redactions[type] ?? 0) + 1;
     return `[REDACTED:${type}:${createHmac("sha256", installKey2).update(secret).digest("hex").slice(0, 4)}]`;
   };
-  const counted = ({ text: text2, floored }) => {
+  const counted2 = ({ text: text2, floored }) => {
     if (floored) redactions.floor = 1;
     return text2;
   };
-  return { text: counted(applyMainRules(raw, tag)), redactions, finish: (text2) => counted(applyOddRules(text2, tag, options)) };
+  return { text: counted2(applyMainRules(raw, tag)), redactions, finish: (text2) => counted2(applyOddRules(text2, tag, options)) };
 }
 
 // src/capture.ts
@@ -2527,7 +2527,7 @@ var heldNow = (dir) => readHeldFile(dir);
 var heldFor = (entry) => entry.gone || entry.whole && entry.why === "reach_off" && !entry.dest ? ", its workspace was gone when last read: place it or drop it" : entry.why === "repo_in_several" ? ", between two workspaces: place it if it stays" : entry.why === "no_route" && entry.where?.remote === REMOTE_UNKNOWN ? ", its repo could not be read: place it if it stays" : "";
 function heldLine(entry, now, names) {
   const because = !names || !entry.by ? "" : "code" in entry.by ? ", has text in a code not read here" : `, ${entry.by.word === void 0 ? "a word" : `"${entry.by.word}"`} names ${names.get(entry.by.slug) ?? entry.by.slug}`;
-  return `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : ""}${heldFor(entry)}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old${because}`;
+  return `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : entry.home ? ` (typed in ${entry.home})` : ""}${heldFor(entry)}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old${because}`;
 }
 var mayShowHeld = (env, terminal) => terminal === true && !(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_MANAGED_BY_NPM);
 async function heldList(dir) {
@@ -2535,12 +2535,13 @@ async function heldList(dir) {
   const old = await Promise.all((await oldFiles(dir)).map((name) => textOf(join5(dir, name)).then(parseHeld)));
   return once([...old.flat(), ...now]);
 }
-async function placeHeld(dir, id, to, route, now) {
+async function placeHeld(dir, id, to, route, now, many = {}) {
   let done = null;
   const out = await changeHeld(dir, now, async (entries, owns) => {
     const old = (await Promise.all((await oldFiles(dir)).map(async (name) => ({ name, rows: parseHeld(await textOf(join5(dir, name))) })))).filter(({ rows }) => rows.some((one2) => one2.id === id));
     const entry = entries.find((one2) => one2.id === id) ?? old[0]?.rows.find((one2) => one2.id === id);
     if (!entry) return { keep: entries, out: "no_such" };
+    if (many.ok && !many.ok(entry)) return { keep: entries, out: "changed" };
     if (to !== "drop" && askingHeld(entry, now)) return { keep: entries, out: "busy" };
     const others = (one2) => one2.id !== entry.id || one2.row.client_prompt_id !== entry.row.client_prompt_id;
     const rest = entries.filter(others);
@@ -2552,6 +2553,7 @@ async function placeHeld(dir, id, to, route, now) {
       for (const { name, rows } of old) await writeAtomic(join5(dir, name), heldLines(rows.filter(others)), owns);
     };
     if (to === "drop") {
+      if (many.check) return { keep: entries, out: "dropped" };
       await takeOld();
       await recordDrop(dir, "held_dropped");
       return { keep: rest, out: "dropped" };
@@ -2559,6 +2561,7 @@ async function placeHeld(dir, id, to, route, now) {
     const place = route ? placeNamed(route, to) : void 0;
     if (!route || !place || place.slug !== route.here && !place.reached) return { keep: entries, out: "not_reached" };
     if (await isPaused(dir, entry.pauseKeys, now)) return { keep: entries, out: "paused" };
+    if (many.check) return { keep: entries, out: await stat4(join5(dir, SPOOL)).then((info) => info.size, () => 0) >= SPOOL_MAX_BYTES ? "spool_full" : "placed" };
     const row = place.slug === (entry.dest ?? (entry.why === "no_route" ? entry.here : void 0)) ? entry.row : { ...entry.row, cwd_label: null, repo_hash: null, repo_dirs: void 0 };
     if (!await spoolRow(dir, workFor(row, place.slug, route.here), entry.pauseKeys, place.slug, { at: entry.at, placed: now, ...entry.refused ? { refused: true } : {} })) return { keep: entries, out: "spool_full" };
     done = "placed";
@@ -2806,8 +2809,8 @@ async function flush(dir, transport2, now, options = {}) {
     if (group) group.push(entry);
     else groups.set(key, [entry]);
   }
-  const counted = await heldCounts(dir).catch(() => null);
-  const heldHere = counted ?? {};
+  const counted2 = await heldCounts(dir).catch(() => null);
+  const heldHere = counted2 ?? {};
   const ownUsage = totals.filter((entry) => ownDest(entry.dest));
   const otherUsage = totals.filter((entry) => !ownDest(entry.dest));
   const ownLive = states.filter((entry) => ownDest(entry.dest));
@@ -2888,7 +2891,7 @@ async function flush(dir, transport2, now, options = {}) {
           queue.shift();
           continue;
         }
-        const extras = mine && first2 ? { drops: pending2, names_kept: kept, ...counted && (Object.keys(counted).length || opts.route !== void 0) ? { held: counted } : {} } : { drops: {} };
+        const extras = mine && first2 ? { drops: pending2, names_kept: kept, ...counted2 && (Object.keys(counted2).length || opts.route !== void 0) ? { held: counted2 } : {} } : { drops: {} };
         const content = { rows: batch.map(({ row }) => row), ...extras, ...usage.length ? { usage: usage.map((entry) => entry.usage) } : {} };
         const result = await transport2.send({ ...content, ...live.length ? { live: live.map((entry) => entry.live) } : {} }, dest).catch(async (error) => {
           if (!live.length || !(error instanceof LiveArgumentRefused)) throw error;
@@ -3965,7 +3968,7 @@ async function readMidTurn(path, from, limit = MID_TURN_READ_BYTES) {
   const start = Number.isInteger(from) && from >= 0 && from <= size ? from : 0;
   if (start === size) return { messages: [], next: start, whole: true };
   const end = Math.min(size, start + limit);
-  const messages = [];
+  const messages2 = [];
   let next = start;
   let carry = Buffer.alloc(0);
   for await (const chunk of createReadStream(path, { start, end: end - 1 })) {
@@ -3975,14 +3978,14 @@ async function readMidTurn(path, from, limit = MID_TURN_READ_BYTES) {
       next += newline + 1;
       if (line.includes(MARK)) {
         const found2 = midTurnOf(line.toString("utf8"));
-        if (found2) messages.push(found2);
+        if (found2) messages2.push(found2);
       }
       buffer = buffer.subarray(newline + 1);
     }
     carry = Buffer.from(buffer);
   }
   if (next === start && end - start >= limit) next = end;
-  return { messages, next, whole: end === size && carry.length === 0, ...end === size && carry.length ? { torn: true } : {} };
+  return { messages: messages2, next, whole: end === size && carry.length === 0, ...end === size && carry.length ? { torn: true } : {} };
 }
 
 // src/usage.ts
@@ -4002,7 +4005,7 @@ var sizeOk = async (path) => {
   const size = await stat7(path).then((info) => info.isFile() ? info.size : -1, () => -1);
   return size >= 0 && size <= MAX_LOG_BYTES;
 };
-async function readClaudeLog(path, messages, minutes, calls, fork) {
+async function readClaudeLog(path, messages2, minutes, calls, fork) {
   const lines = createInterface({ input: createReadStream2(path, { encoding: "utf8" }), crlfDelay: Infinity });
   let lineNumber = 0;
   for await (const line of lines) {
@@ -4033,10 +4036,10 @@ async function readClaudeLog(path, messages, minutes, calls, fork) {
     if (!message?.usage || !model) continue;
     const id = typeof message.id === "string" ? message.id : `line:${path}:${lineNumber}`;
     const usage = message.usage;
-    const counted = { model, input: num(usage.input_tokens), output: num(usage.output_tokens), cache_read: num(usage.cache_read_input_tokens), cache_write: num(usage.cache_creation_input_tokens) };
-    const target = copied ? fork.copied : messages;
+    const counted2 = { model, input: num(usage.input_tokens), output: num(usage.output_tokens), cache_read: num(usage.cache_read_input_tokens), cache_write: num(usage.cache_creation_input_tokens) };
+    const target = copied ? fork.copied : messages2;
     const held = target.get(id);
-    target.set(id, held ? { model, input: Math.max(held.input, counted.input), output: Math.max(held.output, counted.output), cache_read: Math.max(held.cache_read, counted.cache_read), cache_write: Math.max(held.cache_write, counted.cache_write) } : counted);
+    target.set(id, held ? { model, input: Math.max(held.input, counted2.input), output: Math.max(held.output, counted2.output), cache_read: Math.max(held.cache_read, counted2.cache_read), cache_write: Math.max(held.cache_write, counted2.cache_write) } : counted2);
   }
 }
 async function subagentLogsRead(path, cap = MAX_SUBAGENT_LOGS, budget = MAX_SUBAGENT_BYTES) {
@@ -4064,11 +4067,11 @@ function parentLog(path) {
 async function readUsage(path, session, opts = {}) {
   if (typeof path !== "string" || !path.endsWith(".jsonl")) return null;
   if (!await sizeOk(path)) return null;
-  const messages = /* @__PURE__ */ new Map();
+  const messages2 = /* @__PURE__ */ new Map();
   const minutes = { first: null, last: null, active: 0 };
   const sessionCalls = /* @__PURE__ */ new Set();
   try {
-    await readClaudeLog(path, messages, minutes, (id) => sessionCalls.add(id));
+    await readClaudeLog(path, messages2, minutes, (id) => sessionCalls.add(id));
   } catch {
     return null;
   }
@@ -4085,23 +4088,23 @@ async function readUsage(path, session, opts = {}) {
   const owners = /* @__PURE__ */ new Map();
   const counts = /* @__PURE__ */ new Map();
   for (const log of logs) {
-    for (const [message, counted] of log.own) {
-      if (messages.has(message)) continue;
+    for (const [message, counted2] of log.own) {
+      if (messages2.has(message)) continue;
       const held = counts.get(message);
-      counts.set(message, held ? bigger(held, counted) : counted);
+      counts.set(message, held ? bigger(held, counted2) : counted2);
       const owner = owners.get(message);
       if (!owner || log.id && (!owner.id || first(owner, log, parents) === log)) owners.set(message, log);
     }
   }
   const owned = /* @__PURE__ */ new Map();
-  for (const [message, counted] of counts) {
-    messages.set(message, counted);
+  for (const [message, counted2] of counts) {
+    messages2.set(message, counted2);
     const owner = owners.get(message);
     const rows = owned.get(owner) ?? [];
-    rows.push(counted);
+    rows.push(counted2);
     owned.set(owner, rows);
   }
-  for (const [message, counted] of copied) if (!messages.has(message)) messages.set(message, counted);
+  for (const [message, counted2] of copied) if (!messages2.has(message)) messages2.set(message, counted2);
   const agents = [];
   for (const log of logs) {
     const { id, meta, span } = log;
@@ -4123,7 +4126,7 @@ async function readUsage(path, session, opts = {}) {
       ...meta.description ? { description: meta.description } : {}
     });
   }
-  const models = sumByModel([...messages.values()]);
+  const models = sumByModel([...messages2.values()]);
   if (!models.length) return null;
   const totals = {
     client_session: session,
@@ -4304,9 +4307,9 @@ async function readCodexUsage(path, session, hookModel = null) {
   } catch {
     return null;
   }
-  const counted = records.size ? [...records.values()].map((row) => fromCodex(row.turn && turnModels.get(row.turn) || row.model || fallback, row.usage)) : steps;
+  const counted2 = records.size ? [...records.values()].map((row) => fromCodex(row.turn && turnModels.get(row.turn) || row.model || fallback, row.usage)) : steps;
   const byModel = /* @__PURE__ */ new Map();
-  for (const step of counted) {
+  for (const step of counted2) {
     const sum = byModel.get(step.model) ?? { model: step.model, input: 0, output: 0, cache_read: 0, cache_write: 0 };
     sum.input += step.input;
     sum.output += step.output;
@@ -5205,10 +5208,10 @@ function saidOn(row, said2, place) {
 var away = (context) => ({ ...noWork(context), cwd_label: null, repo_hash: null, repo_dirs: void 0 });
 async function fileMessage(dataDir2, raw, screenedText, context, source, key, where2, deps, how = {}) {
   if (!deps.routing) {
-    const home = context.work_home ? (await readRoute(dataDir2).catch(() => null))?.here : void 0;
-    const row2 = await promptRowOf(dataDir2, raw, screenedText, workFor(context, home, home), source, key, how);
+    const home2 = context.work_home ? (await readRoute(dataDir2).catch(() => null))?.here : void 0;
+    const row2 = await promptRowOf(dataDir2, raw, screenedText, workFor(context, home2, home2), source, key, how);
     await spoolRow(dataDir2, row2, where2.pauseKeys, void 0, void 0, how.asking);
-    return { dest: void 0, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row2, said2, (one2) => workFor(one2, home, home)), where2.pauseKeys) };
+    return { dest: void 0, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row2, said2, (one2) => workFor(one2, home2, home2)), where2.pauseKeys) };
   }
   const under2 = how.under === void 0 ? await signedInAs(dataDir2) : how.under;
   const read4 = how.route ?? await currentRoute(deps);
@@ -5222,12 +5225,12 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
     if (!queued && how.must) throw new Error("spool_full");
     return queued;
   };
-  const holdWhole = async (why, known = null, ctx = context, by2, full2) => {
+  const holdWhole = async (why, known = null, ctx = context, named2, full2) => {
     const row2 = await rowOf(raw, screenedText, ctx);
     const said2 = { why, ...known ? saidBy(known, where2, [raw, screenedText, row2.text], full2) : null, ...route && (full2 !== void 0 || why === "reach_off") ? { typed: true } : {} };
     const kept = said2.why === "repo_in_several" ? away(row2) : row2;
     const as = known ? null : under2;
-    await holdRow(dataDir2, { row: kept, pauseKeys: where2.pauseKeys, ...said2, at, whole: true, ...as ? { as } : {}, ...by2 ? { by: by2 } : {}, ...how.asking ? { asking: how.asking } : {}, where: where2.local });
+    await holdRow(dataDir2, { row: kept, pauseKeys: where2.pauseKeys, ...said2, at, whole: true, ...as ? { as } : {}, ...named2, ...how.asking ? { asking: how.asking } : {}, where: where2.local });
     return { held: said2.why, settle: (said3) => settleHeld(dataDir2, row2.client_prompt_id, deps.now(), (one2, now) => saidOn(one2, said3, ctx === context && now !== "mixed" && now !== "repo_in_several" ? (same) => same : noWork)) };
   };
   if (!("dest" in decided) || !route) return holdWhole("held" in decided ? decided.held : "no_route", route ?? (read4 ? null : await readRoute(dataDir2)));
@@ -5242,7 +5245,8 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
   }
   const by = await unlisted(dataDir2, sent ?? { ...typed, word: null });
   await countHeld(dataDir2, at);
-  return holdWhole("mixed", null, away(context), by);
+  const home = await unlisted(dataDir2, { slug: session, word: null });
+  return holdWhole("mixed", null, away(context), { ...home && "slug" in home ? { home: home.slug } : {}, ...by ? { by } : {} });
 }
 async function unlisted(dataDir2, by) {
   if (by.slug === null) return { code: true };
@@ -5283,21 +5287,26 @@ function reachOffDest(route, where2) {
   return "dest" in decided ? decided.dest : void 0;
 }
 var asTyped = (row) => row.text !== null && !stripHarness(row.text).stripped && !row.truncated && Object.keys(row.redactions ?? {}).length === 0 && !/(?:withheld|chars dropped)\]/.test(row.text);
+function ruledNow(by, entry) {
+  if (!entry.where || entry.why === "repo_in_several" || entry.row.split) return null;
+  if (entry.gone || foreign(entry, by) || entry.why === "reach_off" && !entry.dest) return null;
+  if (entry.dest && entry.dest !== by.here && !by.places.some((place) => place.slug === entry.dest)) return null;
+  const says = destinationFor(by, entry.where.cwd, entry.where.remote, normaliseRemote2);
+  if (!("dest" in says)) return null;
+  if (entry.typed && says.dest === entry.dest) return says.dest;
+  if (!by.gone?.some((one2) => normaliseRemote2(one2) === entry.where?.remote)) return says.dest;
+  const ruled = destinationFor(by, entry.where.cwd, null, normaliseRemote2);
+  return "dest" in ruled && !ruled.guess ? says.dest : null;
+}
+var movedOn = (route, entry, dest) => entry.dest !== void 0 ? dest !== entry.dest : entry.here !== void 0 && entry.here !== route.here;
+function typedFor(route, entry) {
+  const dest = ruledNow(route, entry);
+  return dest !== null && !movedOn(route, entry, dest) ? dest : null;
+}
 async function refileHeld(deps, key) {
   const cached = await usableRoute(deps.dataDir, deps.now()).catch(() => null);
   if (!cached) return;
-  const readyBy = (by, entry) => {
-    if (askingHeld(entry, deps.now())) return false;
-    if (!entry.whole || !entry.where || entry.why === "mixed" || entry.why === "repo_in_several" || entry.row.split || tooOld(entry.row, deps.now())) return false;
-    if (entry.gone || foreign(entry, by) || entry.why === "reach_off" && !entry.dest) return false;
-    if (entry.dest && entry.dest !== by.here && !by.places.some((place) => place.slug === entry.dest)) return false;
-    if (!("dest" in destinationFor(by, entry.where.cwd, entry.where.remote, normaliseRemote2))) return false;
-    const says = destinationFor(by, entry.where.cwd, entry.where.remote, normaliseRemote2);
-    if (entry.typed && "dest" in says && says.dest === entry.dest) return true;
-    if (!by.gone?.some((one2) => normaliseRemote2(one2) === entry.where?.remote)) return true;
-    const ruled = destinationFor(by, entry.where.cwd, null, normaliseRemote2);
-    return "dest" in ruled && !ruled.guess;
-  };
+  const readyBy = (by, entry) => !askingHeld(entry, deps.now()) && entry.whole === true && entry.why !== "mixed" && !tooOld(entry.row, deps.now()) && ruledNow(by, entry) !== null;
   if (!await noteHeld(deps.dataDir, cached, deps.now())) return;
   if (!(await heldNow(deps.dataDir)).some((entry) => readyBy(cached, entry))) return;
   const route = await currentRoute(deps);
@@ -5316,7 +5325,7 @@ async function refileHeld(deps, key) {
       const how = { ...row.entrypoint ? { entrypoint: row.entrypoint } : {}, ...row.inbound ? { inbound: true } : {}, ...row.private_name ? { privateName: true } : {}, heldAt: entry.at, must: true, route };
       const source = row.said_by ?? "person";
       const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
-      const moved2 = !("dest" in decided) || (entry.dest !== void 0 ? decided.dest !== entry.dest : entry.here !== void 0 && entry.here !== route.here);
+      const moved2 = !("dest" in decided) || movedOn(route, entry, decided.dest);
       const strayed = entry.elsewhere === true && !moved2 && !strays(route, [row.text], decided.dest);
       if (row.text === null || !asTyped(row) || promptRow(row.text, context, key).text !== row.text || moved2 || strayed) {
         const { dest: _dest, ...rest } = entry;
@@ -5567,12 +5576,12 @@ async function keepMidTurns(input, session, key, deps, turn) {
     await new Promise((resolve6) => setTimeout(resolve6, 50));
     log = await readMidTurn(path, from);
   }
-  const { messages, next, whole: whole3 } = log;
+  const { messages: messages2, next, whole: whole3 } = log;
   const filed = [];
-  const hold = messages.length ? await holdStart(deps.dataDir, session, turn ?? "") : null;
+  const hold = messages2.length ? await holdStart(deps.dataDir, session, turn ?? "") : null;
   const env = deps.env ?? process.env;
   const bound = deps.unbound !== true && boundHere(env, session);
-  const { walk, early } = messages.length ? await askWho(session, deps) : { walk: null, early: meanwhile(bound, env) };
+  const { walk, early } = messages2.length ? await askWho(session, deps) : { walk: null, early: meanwhile(bound, env) };
   const saidBy2 = (walked) => saidOf(walked, honouredBy(bound, walked, state, env), Boolean(state.recovering), bound, namedBy(deps, env));
   const slow = early === "slow";
   const held = await holdersNow(state.holders, session, deps);
@@ -5581,7 +5590,7 @@ async function keepMidTurns(input, session, key, deps, turn) {
   const { gone, doubt } = own === null ? { gone: [], doubt: void 0 } : await leftBehind(state, held, own, deps);
   const before = (message) => others || state.takenAt !== void 0 && message.at !== null && message.at < state.takenAt || doubt !== void 0 && (message.at === null || message.at >= doubt.from && message.at <= doubt.to);
   const unknown = { source: "maybe", entrypoint: void 0, work: {} };
-  for (const message of messages) {
+  for (const message of messages2) {
     const old = before(message);
     filed.push(await keepMidTurn(message, input, session, state, key, deps, old ? unknown : saidBy2(slow ? meanwhile(bound, env) : early), slow && !old ? deps.now() + ASK_MS : void 0).catch(async (error) => {
       await hold?.keep();
@@ -5590,7 +5599,7 @@ async function keepMidTurns(input, session, key, deps, turn) {
   }
   const settle = slow && walk ? async () => {
     const said2 = saidBy2(await walk);
-    for (const [at, one2] of filed.entries()) if (!before(messages[at])) await one2?.settle?.(said2);
+    for (const [at, one2] of filed.entries()) if (!before(messages2[at])) await one2?.settle?.(said2);
   } : none;
   const read4 = (now) => {
     if (own === null) return {};
@@ -5838,8 +5847,8 @@ async function typedSince(input, from) {
   const path = str2(input.transcript_path);
   if (!path) return false;
   const read4 = await soon(async () => {
-    const { messages, whole: whole3 } = await readMidTurn(parentLog(path), from);
-    return messages.length || whole3 ? messages : void 0;
+    const { messages: messages2, whole: whole3 } = await readMidTurn(parentLog(path), from);
+    return messages2.length || whole3 ? messages2 : void 0;
   }, LOG_WAIT_MS);
   return read4?.length !== 0;
 }
@@ -6832,6 +6841,103 @@ async function runnerOnce(dir, allowed, io) {
   return reply.due.length;
 }
 
+// src/held-many.ts
+import { createHash as createHash7 } from "node:crypto";
+var HOUR = 36e5;
+var AGES = [["under a day", 24], ["1 to 7 days", 7 * 24], ["7 to 28 days", 28 * 24]];
+var SESSION_CHARS = 8;
+var messageOf = ({ row }) => `${row.client_session}
+${row.client_prompt_id}`;
+var messages = (entries) => new Set(entries.map(messageOf)).size;
+var counted = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+function heldSummary(entries, now, named) {
+  const folders = /* @__PURE__ */ new Map();
+  const folderOf4 = (entry) => {
+    const cwd = entry.where?.cwd.split("\0")[0];
+    if (!cwd) return "not known";
+    if (!folders.has(cwd)) folders.set(cwd, named ? cwd : `folder ${folders.size + 1}`);
+    return folders.get(cwd);
+  };
+  const sessions = [...new Set(entries.map((entry) => entry.row.client_session))];
+  let chars = SESSION_CHARS;
+  while (new Set(sessions.map((one2) => one2.slice(0, chars))).size < sessions.length) chars += 1;
+  const age = (entry) => AGES.find(([, hours]) => now - entry.at < hours * HOUR)?.[0] ?? "over 28 days";
+  const said2 = ({ row }) => row.type === "reply" ? "an agent, replying" : row.said_by === void 0 ? "a person" : row.said_by === "maybe" ? "not sure" : "an agent or script";
+  const lines = (title, by) => {
+    const groups = /* @__PURE__ */ new Map();
+    for (const entry of entries) groups.set(by(entry), [...groups.get(by(entry)) ?? [], entry]);
+    return [`by ${title}:`, ...[...groups].sort((a, b) => b[1].length - a[1].length).map(([key, group]) => `  ${key}: ${counted(group.length, "row")} in ${counted(messages(group), "message")}`)];
+  };
+  return [
+    `${counted(entries.length, "row")} held, in ${counted(messages(entries), "message")} from ${counted(sessions.length, "session")}`,
+    ...lines("reason", (entry) => entry.why),
+    ...lines("age", age),
+    ...lines("who said it", said2),
+    ...lines("folder", folderOf4),
+    ...lines("session", (entry) => entry.row.client_session.slice(0, chars))
+  ].join("\n");
+}
+var NAMES = "may name another workspace";
+var ELSEWHERE = "typed for another workspace";
+var UNKNOWN2 = "not known which workspace it was typed for";
+var UNREAD = "the workspaces could not be read just now, so what it names is not known";
+var CUT = "words are missing from it, so what it named is not known";
+var namesOther = (entry, route) => entry.why === "mixed" || entry.why === "after_elsewhere" || entry.why === "unsure" || entry.elsewhere === true || route !== null && strays(route, [entry.row.text], entry.dest ?? entry.home ?? route.here);
+function staysHeld(entry, slug, route) {
+  if (entry.row.split || !asTyped(entry.row)) return CUT;
+  const dest = typedFor(route, entry);
+  return dest === slug ? strays(route, [entry.row.text], slug) ? NAMES : null : dest ? ELSEWHERE : UNKNOWN2;
+}
+function heldOf(entries, which) {
+  if ("message" in which) {
+    const row = entries.find((entry) => entry.id === which.message);
+    return row ? entries.filter((entry) => messageOf(entry) === messageOf(row)) : "no held row by that id";
+  }
+  if (which.session.length < SESSION_CHARS) return `give at least ${SESSION_CHARS} characters of the session's id`;
+  const found2 = entries.filter((entry) => entry.row.client_session.startsWith(which.session));
+  const sessions = new Set(found2.map((entry) => entry.row.client_session)).size;
+  return sessions > 1 ? `${sessions} sessions start so: give more of its id` : sessions ? found2 : "nothing held from that session";
+}
+var codeOf = (rows, to) => createHash7("sha256").update(JSON.stringify([to, rows.map((entry) => entry.id).sort()])).digest("hex").slice(0, 8);
+var NOT_DONE = {
+  paused: "capture is paused for it",
+  spool_full: "the send queue is full",
+  busy: "in use by a hook, or who said it is still being asked",
+  no_such: "no longer held",
+  not_reached: "this helper does not reach that workspace",
+  changed: "read anew meanwhile"
+};
+async function placeMany(dir, rows, to, route, now, how) {
+  const out = { went: [], left: [] };
+  const naming = new Set(rows.filter((entry) => namesOther(entry, route)).map(messageOf));
+  const judge = (entry) => {
+    if (to === "drop" && !how.session) return null;
+    if (naming.has(messageOf(entry)) || namesOther(entry, route)) return NAMES;
+    if (!route) return UNREAD;
+    return to === "drop" ? null : staysHeld(entry, to, route);
+  };
+  for (const entry of rows) {
+    const no = judge(entry);
+    if (no) {
+      out.left.push(no);
+      continue;
+    }
+    const done = await placeHeld(dir, entry.id, to, route, now, { check: how.check, ok: (held) => judge(held) === null });
+    if (done === "placed" || done === "dropped") out.went.push(entry);
+    else out.left.push(NOT_DONE[done]);
+  }
+  return out;
+}
+function manyLine({ went, left: left2 }, to, check) {
+  const did = to === "drop" ? check ? "would be dropped for good" : "dropped" : check ? `would be sent to ${to}` : `sent to ${to} with the next capture send`;
+  const why = /* @__PURE__ */ new Map();
+  for (const one2 of left2) why.set(one2, (why.get(one2) ?? 0) + 1);
+  return [
+    `${counted(went.length, "row")} in ${counted(messages(went), "message")} ${did}`,
+    ...left2.length ? [`${counted(left2.length, "row")} ${check ? "would stay" : "stayed"} held:`, ...[...why].map(([reason, count]) => `  ${count}: ${reason}`)] : []
+  ].join("\n");
+}
+
 // src/cli.ts
 import { mkdir as mkdir13, readFile as readFile25 } from "node:fs/promises";
 
@@ -7111,7 +7217,7 @@ async function runSweep(deps) {
 }
 
 // src/sale-export.ts
-import { createHash as createHash7, createHmac as createHmac5, randomBytes as randomBytes5 } from "node:crypto";
+import { createHash as createHash8, createHmac as createHmac5, randomBytes as randomBytes5 } from "node:crypto";
 import { mkdir as mkdir10 } from "node:fs/promises";
 import { join as join22 } from "node:path";
 
@@ -8415,7 +8521,7 @@ var IN_TALK = [
   `(?:${verb("connect")}|${verb("remote")}|remot(?:ed|ing)|${verb("register")}|gets?|got|getting) (?:[a-z0-9]+ ){0,12}(?:as|with|using)`,
   `(?:${verb("log", true)}|${verb("sign")}) (?:[a-z0-9]+ ){1,3}(?:in|on|into|onto)`
 ];
-var NAMES = new RegExp(`${ANYWHERE.join("|")}|(?<![a-z])(?:${ALONE.join("|")})(?![a-z])`);
+var NAMES2 = new RegExp(`${ANYWHERE.join("|")}|(?<![a-z])(?:${ALONE.join("|")})(?![a-z])`);
 var TALK_NAMES = new RegExp(`(?<![a-z])(?:${IN_TALK.join("|")})(?![a-z])`);
 var OTHER_SCRIPTS = new RegExp("\\u7528\\u6237\\u540d|\\u767b\\u5f55|\\u767b\\u5165|\\u4ee3\\u7801|\\u4ee3\\u865f|\\u5e10\\u53f7|\\u8d26\\u6237|\\u30ed\\u30b0\\u30a4\\u30f3|\\u30e6\\u30fc\\u30b6\\u30fc\\u540d|\\u30c8\\u30fc\\u30af\\u30f3|\\ub85c\\uadf8\\uc778|\\ud1a0\\ud070|\\uacc4\\uc815|\\u0442\\u043e\\u043a\\u0435\\u043d|\\u0441\\u0435\\u043a\\u0440\\u0435\\u0442|\\u0443\\u0447\\u0435\\u0442\\u043d|\\u0443\\u0447\\u0451\\u0442\\u043d|\\u0631\\u0645\\u0632 \\u0639\\u0628\\u0648\\u0631|\\u043f\\u0430\\u0440\\u043e\\u043b|\\u5bc6\\u7801|\\u5bc6\\u78bc|\\u30d1\\u30b9\\u30ef\\u30fc\\u30c9|has[\\u0142l](?:o|a|em)(?![a-z])|\\ube44\\ubc00\\ubc88\\ud638|\\u03ba\\u03c9\\u03b4\\u03b9\\u03ba|\\u0643\\u0644\\u0645\\u0629 (?:\\u0627\\u0644\\u0645\\u0631\\u0648\\u0631|\\u0627\\u0644\\u0633\\u0631)|\\u05e1\\u05d9\\u05e1\\u05de|\\u53e3\\u4ee4|\\u5bc6\\u94a5|\\u5bc6\\u9470|\\u8d26\\u53f7|\\u5e33\\u865f|\\u9a8c\\u8bc1\\u7801|\\u9a57\\u8b49\\u78bc|\\u6697\\u8a3c\\u756a\\u53f7|\\u5408\\u8a00\\u8449|\\ube44\\ubc88|\\uc554\\ud638|\\u043b\\u043e\\u0433\\u0438\\u043d|\\u043a\\u043b\\u044e\\u0447|\\u092a\\u093e\\u0938\\u0935\\u0930\\u094d\\u0921|\\u0e23\\u0e2b\\u0e31\\u0e2a|\\u4ee4\\u724c|\\u51ed\\u8bc1|\\u51ed\\u636e|\\u6191\\u8b49|\\u30d1\\u30b9\\u30b3\\u30fc\\u30c9|\\u8a8d\\u8a3c|\\u30a2\\u30ab\\u30a6\\u30f3\\u30c8|\\u30b3\\u30fc\\u30c9|\\u30ad\\u30fc|\\u9375|\\uc778\\uc99d|(?<!\\p{L})(?:\\u043a\\u043e\\u0434|\\u043f\\u0438\\u043d|\\u0430\\u043a\\u043a\\u0430\\u0443\\u043d\\u0442)", "iu");
 var SETTING_KEY = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*_KEYS?(?![A-Za-z0-9])/;
@@ -8427,7 +8533,7 @@ function namesSecret(raw, where2 = "message") {
   const apart = (one2) => one2.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
   return [.../* @__PURE__ */ new Set([plain, boundaryView(plain)])].some((text2) => [text2, apart(text2), .../[*_`~]/.test(text2) ? [text2.replace(/[*_`~]/g, "")] : []].some((one2) => {
     const said2 = words(one2);
-    return NAMES.test(said2) || where2 === "message" && TALK_NAMES.test(said2);
+    return NAMES2.test(said2) || where2 === "message" && TALK_NAMES.test(said2);
   }));
 }
 function readable(of, value) {
@@ -9188,7 +9294,7 @@ async function gateSession(session, file, n, gate, installKey2) {
   return { ...outcome, n, output: { lines, project } };
 }
 var filesOf = (n) => [`sessions/${n}.jsonl`];
-var sha256 = (text2) => createHash7("sha256").update(text2).digest("hex");
+var sha256 = (text2) => createHash8("sha256").update(text2).digest("hex");
 var runIdAt = (now) => `sale-${new Date(now).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}-${randomBytes5(2).toString("hex")}`;
 function reportEntry(one2) {
   const preview = one2.state === "preview";
@@ -9264,19 +9370,19 @@ async function runSale(options, deps) {
   const exported = outcomes.filter((one2) => one2.n !== void 0 && one2.state === "sellable").length;
   const previewed = outcomes.filter((one2) => one2.n !== void 0 && one2.state === "preview").length;
   const runId = runIdAt(deps.now());
-  const messages = { kept: 0, named: 0, after: 0 };
+  const messages2 = { kept: 0, named: 0, after: 0 };
   for (const one2 of outcomes) {
     if (one2.state !== "sellable" || one2.n === void 0 && one2.dropped_because !== NOTHING_LEFT) continue;
-    if (one2.n !== void 0) messages.kept += (one2.kept.prompts ?? 0) + (one2.kept.replies ?? 0);
-    messages.named += one2.dropped[NAMED3] ?? 0;
-    messages.after += one2.dropped[AFTER_NAMED] ?? 0;
+    if (one2.n !== void 0) messages2.kept += (one2.kept.prompts ?? 0) + (one2.kept.replies ?? 0);
+    messages2.named += one2.dropped[NAMED3] ?? 0;
+    messages2.after += one2.dropped[AFTER_NAMED] ?? 0;
   }
-  const summary = { found: outcomes.length, exported, previewed, dropped, messages };
+  const summary = { found: outcomes.length, exported, previewed, dropped, messages: messages2 };
   if (dryRun) {
     const folder2 = join22(deps.dataDir, "sale-staging", runId);
     await mkdir10(folder2, { recursive: true, mode: 448 });
     const entries = outcomes.map(reportEntry);
-    await writeAtomic(join22(folder2, "report.json"), `${JSON.stringify({ run_id: runId, dry_run: true, workspace: options.workspace ?? null, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages), sessions: entries }, null, 2)}
+    await writeAtomic(join22(folder2, "report.json"), `${JSON.stringify({ run_id: runId, dry_run: true, workspace: options.workspace ?? null, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: entries }, null, 2)}
 `);
     await writeAtomic(join22(folder2, "report.md"), reportMarkdown(runId, summary, entries, gate.ownedReplies));
     return { runId, folder: folder2, dryRun, ownedReplies: gate.ownedReplies, ...summary };
@@ -9291,7 +9397,7 @@ async function runSale(options, deps) {
     await writeAtomic(join22(folder, linesFile), lines);
     manifest.push({ n: one2.n, project: one2.output.project, state: one2.state, kept: one2.kept, left_out: one2.dropped, redactions: one2.redactions, sha256: { [linesFile]: sha256(lines) } });
   }
-  await writeAtomic(join22(folder, "manifest.json"), `${JSON.stringify({ run_id: runId, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages), sessions: manifest }, null, 2)}
+  await writeAtomic(join22(folder, "manifest.json"), `${JSON.stringify({ run_id: runId, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: manifest }, null, 2)}
 `);
   return { runId, folder, dryRun, ownedReplies: gate.ownedReplies, ...summary };
 }
@@ -9312,8 +9418,8 @@ import { mkdir as mkdir11, readFile as readFile23, realpath as realpath3, rm as 
 import { basename as basename3, dirname as dirname4, join as join23, resolve as resolve4 } from "node:path";
 
 // src/release.ts
-import { createHash as createHash8, createPublicKey, verify } from "node:crypto";
-var releaseDigest = (bytes) => createHash8("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
+import { createHash as createHash9, createPublicKey, verify } from "node:crypto";
+var releaseDigest = (bytes) => createHash9("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
 function parseManifest(text2) {
   try {
     const value = JSON.parse(text2);
@@ -9994,6 +10100,7 @@ async function runPlace(dir, flags2) {
       return console.log("place show prints held words, so it runs only in your own terminal, never through an agent, a pipe or a file. In Git Bash, put winpty in front.");
     }
     if (!held.length) return console.log(["nothing held", perDay].filter(Boolean).join("\n"));
+    if (flags2.includes("--summary")) return console.log([heldSummary(held, Date.now(), first2 === "show"), perDay].filter(Boolean).join("\n"));
     const names = first2 === "show" ? new Map(((await readRoute(dir).catch(() => null))?.places ?? []).map((place) => [place.slug, place.name])) : void 0;
     const now = Date.now();
     for (const entry of held) {
@@ -10005,9 +10112,10 @@ ${entry.row.text ?? "[withheld block]"}
     if (perDay) console.log(perDay);
     return console.log(first2 === "show" ? "" : "Words stay off this list: read them in your own terminal with `place show`, with the word that held each.");
   }
+  if (first2 === "message" || first2 === "session") return runPlaceMany(dir, first2, flags2.slice(1));
   if (!/^[0-9a-f]{8}$/.test(first2) || !second || !/^[\w-]{1,64}$/.test(second)) {
     process.exitCode = 2;
-    return console.log("usage: place [list|show] | place <id> <workspace> | place <id> drop");
+    return console.log("usage: place [list [--summary]|show] | place <id> <workspace|drop> | place message <id> <workspace|drop> [--check] | place session <session id> <workspace|drop> [--yes=<code>]");
   }
   const live = await transport(dir);
   const route = live ? await currentRoute({ dataDir: dir, transport: live, now: Date.now }) : await readRoute(dir);
@@ -10019,7 +10127,8 @@ ${entry.row.text ?? "[withheld block]"}
     no_such: "no held row by that id",
     spool_full: "the send queue is full: it stays held, try again once it drains",
     paused: "capture is paused here, so it would not be sent: it stays held, place it once you resume",
-    busy: "another hook is using the held rows: try again"
+    busy: "another hook is using the held rows: try again",
+    changed: "it was read anew meanwhile: list it again"
   };
   if (out !== "placed" || !live) return console.log(said2[out]);
   const at = Date.now();
@@ -10027,6 +10136,42 @@ ${entry.row.text ?? "[withheld block]"}
   const mine = held.find((entry) => entry.id === first2)?.row;
   const back = (await heldList(dir)).find(({ id, row }) => row.client_prompt_id === mine?.client_prompt_id && row.type === mine.type && (id === first2 || !held.some((entry) => entry.id === id)));
   console.log(back ? `${second} did not take it: it is held here again as ${back.id}` : said2.placed);
+}
+var PLACE_MANY = "usage: place message <id> <workspace|drop> [--check] | place session <session id, 8 or more of it> <workspace|drop> [--yes=<code>]";
+async function runPlaceMany(dir, kind, args) {
+  const [id, to, ...more] = args.filter((arg) => !arg.startsWith("--"));
+  const flags2 = args.filter((arg) => arg.startsWith("--"));
+  const yes = flags2.find((flag2) => flag2.startsWith("--yes"))?.slice("--yes=".length);
+  const refuse = (why) => {
+    process.exitCode = 2;
+    console.log(why);
+  };
+  if (!id || !to || more.length || flags2.length > 1 || flags2[0] && !(kind === "message" ? /^--check$/ : /^--(?:check|yes=[0-9a-f]{8})$/).test(flags2[0])) return refuse(PLACE_MANY);
+  if (!/^[\w-]{8,128}$/.test(id) || !/^[\w-]{1,64}$/.test(to)) return refuse(PLACE_MANY);
+  const live = await transport(dir);
+  const route = live ? await currentRoute({ dataDir: dir, transport: live, now: Date.now }) : await usableRoute(dir, Date.now());
+  const slug = to === "drop" ? to : route ? placeNamed(route, to)?.slug : void 0;
+  if (!slug) return refuse(route ? `this helper does not reach ${to}: tick it in its capture reach in the app first` : "the workspaces could not be read just now: try again once CommonRig answers");
+  if (slug === "drop" && to !== "drop") return refuse(`${to} is called drop in its address, which here means delete: place its rows one at a time by its name`);
+  const held = await heldList(dir);
+  const rows = heldOf(held, kind === "message" ? { message: id } : { session: id });
+  if (typeof rows === "string") return refuse(rows);
+  const session = kind === "session";
+  const looked = await placeMany(dir, rows, slug, route, Date.now(), { check: true, session });
+  const code = codeOf(looked.went, slug);
+  const check = flags2.includes("--check") || session && yes !== code;
+  const done = check ? looked : await placeMany(dir, rows, slug, route, Date.now(), { check: false, session });
+  if (yes && yes !== code) refuse("what is held has changed since that look, so nothing was done:");
+  console.log(manyLine(done, slug, check));
+  if (check) return console.log(done.went.length ? `nothing changed yet: ${session ? `to do it, run it with --yes=${code}` : "leave out --check to do it"}` : "nothing to do");
+  if (slug === "drop" || !done.went.length || !live) return;
+  await flush(dir, live, Date.now(), { route }).catch(() => void 0);
+  const sent = new Set(done.went.map(({ row }) => `${row.client_prompt_id}
+${row.type}`));
+  const stayed = new Set(held.filter((entry) => !done.went.includes(entry)).map((entry) => entry.id));
+  const back = (await heldList(dir)).filter((entry) => !stayed.has(entry.id) && sent.has(`${entry.row.client_prompt_id}
+${entry.row.type}`)).length;
+  if (back) console.log(`${slug} did not take ${back} of them: held here again`);
 }
 async function runCommand2(command2, flags2) {
   const dir = dataDir();
