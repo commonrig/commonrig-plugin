@@ -206,6 +206,21 @@ var MGR1 = new RegExp(`^(${C})?${V}${C}${V}${C}`);
 var HAS_VOWEL = new RegExp(`^(${C})?[aeiouy]`);
 var SHORT = new RegExp(`^${C}[aeiouy][^aeiouwxy]$`);
 
+// ../domain/src/tags.ts
+var MAX_TAGS = 8;
+var TAG_CAP = 3;
+var tagKey = (tag) => tag.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+function cleanTags(tags) {
+  const seen = /* @__PURE__ */ new Map();
+  for (const raw of tags) {
+    const label = raw.trim();
+    const key = tagKey(label);
+    if (key && !seen.has(key)) seen.set(key, label);
+  }
+  return [...seen].slice(0, MAX_TAGS).map(([key, label]) => ({ key, label }));
+}
+var firstTags = (tags) => cleanTags(tags).slice(0, TAG_CAP).map((tag) => tag.label);
+
 // ../domain/src/long-keys.ts
 var KEY_RUN = /(?:[A-Za-z0-9+/_-]|\\{1,4}\/|%2[BbFf]){20,}(?:(?:%3[Dd]){1,2}|={1,2}(?![A-Za-z0-9+/=_"'$({<>[-])|==(?=["'<])|=(?=["'](?:[\s,;:.)}\]]|$)))?/g;
 var HEX = /^(?:[0-9a-f]+|[0-9A-F]+)$/;
@@ -6188,11 +6203,20 @@ async function decideArgs(flags2) {
 import { readFile as readFile16 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join as join15 } from "node:path";
+
+// ../domain/src/issue-fields.ts
+var SEVERITIES = ["critical", "high", "medium", "low"];
+var IMPACTS = ["wide", "some", "narrow"];
+var LANE_HOLD_DAYS = 7;
+var LANE_HOLD_MS = LANE_HOLD_DAYS * 864e5;
+
+// src/raise.ts
 var INTAKE_SCOPE = "intake:write offline_access";
 var KINDS = ["bug", "finding", "task"];
 var MAX_BODY_BYTES = 2e4;
 var MAX_REPORT_BYTES = 6e4;
 var TIMEOUT_MS = 1e4;
+var MAX_TAG_CHARS = 40;
 var intakeDir = () => process.env.COMMONRIG_INTAKE_DIR || join15(homedir(), ".commonrig-intake");
 var one = (flags2, name) => flagValues(flags2, name).at(-1);
 async function raiseArgs(flags2, read4 = readFile16) {
@@ -6201,6 +6225,11 @@ async function raiseArgs(flags2, read4 = readFile16) {
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
   if (!title) return "a --title is needed";
   if (!KINDS.includes(kind)) return `--kind is one of ${KINDS.join(", ")}`;
+  const severity = one(flags2, "--severity");
+  if (severity && !SEVERITIES.includes(severity)) return `--severity is one of ${SEVERITIES.join(", ")}`;
+  const impact = one(flags2, "--impact");
+  if (impact && !IMPACTS.includes(impact)) return `--impact is one of ${IMPACTS.join(", ")}`;
+  const tags = firstTags((one(flags2, "--tags") ?? "").split(",").map((tag) => maskSecrets(tag).slice(0, MAX_TAG_CHARS)));
   const file = one(flags2, "--body-file");
   const bytes = file ? await read4(file).catch(() => null) : null;
   if (file && !bytes) return `can't read ${file}`;
@@ -6209,7 +6238,7 @@ async function raiseArgs(flags2, read4 = readFile16) {
   const fingerprint = one(flags2, "--fingerprint");
   const recovered = flags2.includes("--recovered");
   if (recovered && !fingerprint) return "--recovered needs the --fingerprint the failure was raised under";
-  return { title: maskSecrets(title), kind, source: maskSecrets(source), ...project ? { project } : {}, ...body ? { body: maskSecrets(body) } : {}, ...fingerprint ? { fingerprint } : {}, ...recovered ? { recovered } : {} };
+  return { title: maskSecrets(title), kind, source: maskSecrets(source), ...severity ? { severity } : {}, ...impact ? { impact } : {}, ...tags.length ? { tags } : {}, ...project ? { project } : {}, ...body ? { body: maskSecrets(body) } : {}, ...fingerprint ? { fingerprint } : {}, ...recovered ? { recovered } : {} };
 }
 async function raise(dir, args, fetcher = fetch) {
   const done = await callIntake(dir, "intake_raise", args, fetcher, args.recovered === true);
@@ -6218,7 +6247,7 @@ async function raise(dir, args, fetcher = fetch) {
     const { closed = [], noted = [] } = done.said;
     return { ok: true, line: closed.length || noted.length ? [closed.length ? `${closed.join(", ")} closed` : "", noted.length ? `${noted.join(", ")} noted, someone has it` : ""].filter(Boolean).join("; ") : "nothing open to close" };
   }
-  return { ok: true, line: done.said.again ? `${done.said.id} seen again, ${done.said.count} times` : `${done.said.id} raised, not planned` };
+  return { ok: true, line: done.said.again ? `${done.said.id} ${done.said.reopened ? "opened again" : "seen again"}, ${done.said.count} times` : `${done.said.id} raised, not planned` };
 }
 async function reportArgs(flags2, read4 = readFile16) {
   const title = one(flags2, "--title")?.trim();
@@ -9766,7 +9795,7 @@ ${asked}`);
   }
   const args = await raiseArgs(flags2);
   if (typeof args === "string") {
-    console.log(`usage: helper raise --title <words> [--kind bug|finding|task] [--project <p>] [--source <program>] [--body-file <f>] [--fingerprint <x> [--recovered]] | raise connect <url> | raise disconnect
+    console.log(`usage: helper raise --title <words> [--kind bug|finding|task] [--severity critical|high|medium|low] [--impact wide|some|narrow] [--tags <a,b,c>] [--project <p>] [--source <program>] [--body-file <f>] [--fingerprint <x> [--recovered]] | raise connect <url> | raise disconnect
 ${args}`);
     process.exitCode = 2;
     return;

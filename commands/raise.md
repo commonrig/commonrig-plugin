@@ -1,6 +1,6 @@
 ---
 description: Let programs on this machine raise bugs, findings and tasks in CommonRig or push reference reports to the Inbox, or raise one now
-argument-hint: "connect [workspace mcp url] [--no-browser] | --title <words> [--kind bug|finding|task] [--project <p>] [--body-file <f>] [--fingerprint <x>] | report --title <words> --body-file <markdown> [--project <p> | --item ITM-n] [--fingerprint <x>]"
+argument-hint: "connect [workspace mcp url] [--no-browser] | --title <words> [--kind bug|finding|task] [--severity critical|high|medium|low] [--impact wide|some|narrow] [--tags <a,b,c>] [--project <p>] [--body-file <f>] [--fingerprint <x>] | report --title <words> --body-file <markdown> [--project <p> | --item ITM-n] [--fingerprint <x>]"
 allowed-tools: Bash
 ---
 Run one of these and report its output. A non-zero exit is a refusal, and its last line says why.
