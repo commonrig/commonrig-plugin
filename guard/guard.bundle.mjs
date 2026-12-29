@@ -1014,9 +1014,12 @@ var BY_ID = new Map(AI_MARKS.map((mark) => [mark.id, mark]));
 var markOf = (id) => (id ? BY_ID.get(id) : void 0) ?? UNKNOWN;
 
 // ../domain/src/packages.ts
-var KEY = String.raw`[\w.$:-]{0,64}(?:api[_-]?key|token|secret|password|passwd|pwd|credential|private[_-]?key|authorization|auth)[\w.-]{0,64}`;
-var CONFIG_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${KEY}["']?[ \t]*[:=][ \t]*)(["']?)([^\s"',;()]{8,512})`, "i");
-var CONFIG_JSON = new RegExp(String.raw`("${KEY}"[ \t]*:[ \t]*")([^"]{8,512})(")`, "gi");
+var SECRET_KEY = String.raw`[\w.$:-]{0,64}(?:api[_-]?key|token|secret|password|passwd|pwd|credential|private[_-]?key|authorization|auth(?!ors?\b))[\w.-]{0,64}`;
+var CONFIG_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${SECRET_KEY}["']?[ \t]*[:=][ \t]*)(?:(["'])((?:\\.|(?!\2)[^\\])+)|([^\s"',;()]{8,}))`, "i");
+var CONFIG_JSON = new RegExp(String.raw`("${SECRET_KEY}"[ \t]*:[ \t]*")([^"\\]*(?:\\.[^"\\]*)*)`, "gi");
+var STORED_KEY = SECRET_KEY.replace("auth(?!ors?\\b)", "auth");
+var STORED_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${STORED_KEY}["']?[ \t]*[:=][ \t]*)(["']?)([^\s"',;()]{8,512})`, "i");
+var STORED_JSON = new RegExp(String.raw`("${STORED_KEY}"[ \t]*:[ \t]*")([^"]{8,512})(")`, "gi");
 var HARNESS_FACTS = {
   "claude-code": { label: markOf("claude-code").name, home: "~/.claude", guard: "Run for real: a package brought into an empty config, and the guard in log mode and on." },
   codex: { label: markOf("codex").name, home: "~/.codex", guard: "Files only. Never run here, and its hooks need a person to trust them again after each edit." },

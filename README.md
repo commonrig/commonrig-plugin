@@ -18,7 +18,7 @@ Every prompt you type in a session where this plugin is on, and each final reply
 
 | Sent | Not sent |
 | --- | --- |
-| Prompt text, typed or pasted, and the final reply, each whole up to 32,000 characters | Any line of the session log: it is read on this machine for counts only |
+| Prompt text, typed or pasted, and the final reply, each whole up to 32,000 characters | Any line of the session log, read here for counts and the report check |
 | Only length and keyed hash for a block shaped like config, inside a long prompt too | File contents, tool output, full paths |
 | Session id, prompt id, model, folder name, a hash of the git remote | Claude Code's sign-in tokens, which nothing here reads |
 | Each session's tokens by model and working minutes, counted off its log at the end of each turn | |
@@ -35,6 +35,14 @@ A program that starts a session and types into it alone (a lane, a ping, a scrip
 ## Pause
 
 `/commonrig:pause` holds capture on this machine, `/commonrig:pause --repo` for one repo, `/commonrig:resume` lifts it. While paused nothing is written or sent from this machine, only a count, and in Claude Code your agent's `start` goes without its words. An agent connected on its own still stores the first message of each session: pause under Connections to hold all your connections. `/commonrig:status` shows state and counts.
+
+## Nudges
+
+At the end of a turn, the plugin asks your agent once to place messages and items left off a request. It asks again only when more are left than it last asked about. Once a session it may also ask whether to push an HTML report for you to read.
+
+The plugin sends the session id to CommonRig and gets counts back. The report check reads the session log on this machine and sends nothing. The turn waits up to 5 seconds, usually well under one. The plugin never asks a run a program started, such as `claude -p`. The tracking package, if you added it, does. The agent's answer to a nudge is not kept as its reply to you: the reply before it is. Where you typed something after the nudge, the last answer is kept instead.
+
+`/commonrig:nudge off` stops these nudges on this machine. Use `/commonrig:nudge on` to bring them back or `/commonrig:nudge` to check. The plugin still tells CommonRig when the session ends. Ending a session frees no claims by itself. Pausing capture stops both the nudges and the end call. Both hold for the tracking package's hooks too, if you added it.
 
 ## Never send
 
@@ -58,7 +66,7 @@ Until you sign in, masked rows wait in a local spool (5 MB, then counted and dro
 
 A test run, a monitor or any script on this machine can raise a bug, a finding or a task. Sign the machine in for it once: `/commonrig:raise connect <workspace mcp url>` (or `node <plugin folder>/helper/helper.mjs raise connect <workspace mcp url>`: a short code to type on any signed-in browser, over SSH too). It is a sign-in of its own, apart from capture, kept in `~/.commonrig-intake` (or `COMMONRIG_INTAKE_DIR`), holding `intake:write` and nothing else: it raises, and reads nothing. It shows under Agents > Connections as a program intake, revoked in one click.
 
-Then a program runs `node <plugin folder>/helper/helper.mjs raise --title "nightly build failed" --kind bug --project web --source nightly --body-file build.log --fingerprint build-web`. Add `--severity high`, `--impact wide` (a bug: wide, some or narrow) and `--tags ci,web` (three at most, a fourth is left out) where the program can know them. Each lands not planned, with no project waiting unfiled for a person (where only an owner sees unfiled work, a project is needed). The same `--fingerprint` from the same machine adds a count and a 'seen again' note to its open item instead of a new one, and a bug or task closed as done opens again, not planned, if the failure is back inside 30 days (one that was dropped, or a finding, does not). Once the job passes again, the same call with `--recovered` closes that item, and makes none if nothing is open; an item someone took on or locked only gets a note. At most 60 an hour a device. The last 20,000 bytes of a body file go, masked here and again on the server. A refusal exits 1 with its reason.
+Then a program runs `node <plugin folder>/helper/helper.mjs raise --title "nightly build failed" --kind bug --project web --source nightly --body-file build.log --fingerprint build-web`. Add `--severity high`, `--impact wide` (a bug: wide, some or narrow) and `--tags ci,web` (three at most, a fourth is left out) where the program can know them. Each lands not planned, with no project waiting unfiled for a person (where only an owner sees unfiled work, a project is needed). The same `--fingerprint` from the same machine adds a count and a 'seen again' note to its open item instead of a new one, and a bug or task closed as done opens again, not planned, if the failure is back inside 30 days (one that was dropped, or a finding, does not). Opened again, a bug takes the severity and impact the new raise gives, and either adds its tags while it holds fewer than three. Once the job passes again, the same call with `--recovered` closes that item, and makes none if nothing is open; an item someone took on or locked only gets a note. At most 60 an hour a device. The last 20,000 bytes of a body file go, masked here and again on the server; a repeat inside 36 hours, with no `--recovered` between, keeps its first five lines. A refusal exits 1 with its reason.
 
 ## A runner on this machine
 

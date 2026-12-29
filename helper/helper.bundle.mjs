@@ -19,7 +19,7 @@ var flushDetached = (dir, deps = {}) => runDetached(dir, "flush", deps);
 
 // src/cli.ts
 import { homedir as homedir5, hostname as hostname3 } from "node:os";
-import { join as join25 } from "node:path";
+import { join as join26 } from "node:path";
 import { createInterface as createInterface2 } from "node:readline";
 
 // src/auth.ts
@@ -644,9 +644,9 @@ var NEXT_NAME = new RegExp(String.raw`(?:^|[^A-Za-z])[\w.-]{0,32}?${NAMED}(?:\\{
 var LAST_OPEN = /(?:^|[:=>])(\\{0,6})(["'])(?=((?:(?![:=>]\\{0,6}["']).)*)$)/;
 function leftOver(taken, cap) {
   const left2 = [];
-  const open3 = cap[1] === "word" ? LAST_OPEN.exec(taken) : null;
-  if (open3 && (open3[3] !== "" && !/["']/.test(taken.slice(0, open3.index)) || NEXT_NAME.test(taken.slice(Math.max(0, open3.index - 80), open3.index + 1)))) {
-    const [, slashes, quote, value] = open3;
+  const open4 = cap[1] === "word" ? LAST_OPEN.exec(taken) : null;
+  if (open4 && (open4[3] !== "" && !/["']/.test(taken.slice(0, open4.index)) || NEXT_NAME.test(taken.slice(Math.max(0, open4.index - 80), open4.index + 1)))) {
+    const [, slashes, quote, value] = open4;
     if (CODE_AFTER.test(value)) return left2;
     const closed = slashes ? new RegExp(`(?<!\\\\)\\\\{${slashes.length}}${quote}`).test(value) : value.replace(/\\./g, "").includes(quote);
     if (!closed) left2.push(slashes ? `\\${quote}` : quote);
@@ -821,9 +821,12 @@ function withoutTrailing(line) {
 var promptDigestForm = (text2) => text2.replace(/\r\n?/g, "\n").split("\n").map((line) => withoutTrailing(line)).join("\n").trim();
 
 // ../domain/src/packages.ts
-var KEY = String.raw`[\w.$:-]{0,64}(?:api[_-]?key|token|secret|password|passwd|pwd|credential|private[_-]?key|authorization|auth)[\w.-]{0,64}`;
-var CONFIG_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${KEY}["']?[ \t]*[:=][ \t]*)(["']?)([^\s"',;()]{8,512})`, "i");
-var CONFIG_JSON = new RegExp(String.raw`("${KEY}"[ \t]*:[ \t]*")([^"]{8,512})(")`, "gi");
+var SECRET_KEY = String.raw`[\w.$:-]{0,64}(?:api[_-]?key|token|secret|password|passwd|pwd|credential|private[_-]?key|authorization|auth(?!ors?\b))[\w.-]{0,64}`;
+var CONFIG_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${SECRET_KEY}["']?[ \t]*[:=][ \t]*)(?:(["'])((?:\\.|(?!\2)[^\\])+)|([^\s"',;()]{8,}))`, "i");
+var CONFIG_JSON = new RegExp(String.raw`("${SECRET_KEY}"[ \t]*:[ \t]*")([^"\\]*(?:\\.[^"\\]*)*)`, "gi");
+var STORED_KEY = SECRET_KEY.replace("auth(?!ors?\\b)", "auth");
+var STORED_LINE = new RegExp(String.raw`^([ \t]*(?:(?:export|set|const|let|var)[ \t]+)?["']?${STORED_KEY}["']?[ \t]*[:=][ \t]*)(["']?)([^\s"',;()]{8,512})`, "i");
+var STORED_JSON = new RegExp(String.raw`("${STORED_KEY}"[ \t]*:[ \t]*")([^"]{8,512})(")`, "gi");
 var HARNESS_FACTS = {
   "claude-code": { label: markOf("claude-code").name, home: "~/.claude", guard: "Run for real: a package brought into an empty config, and the guard in log mode and on." },
   codex: { label: markOf("codex").name, home: "~/.codex", guard: "Files only. Never run here, and its hooks need a person to trust them again after each edit." },
@@ -1143,12 +1146,12 @@ var CHATTER = /* @__PURE__ */ new Set([...STATUS_WORDS, ...CLOSE_OUTS, ...CLOSE_
 var JSON_PAIR = /(?:\\*["'][\w.-]{1,64}\\*["']\s*:\s*\S|(?<![\w"'\\.-])[\w.-]{1,64}\s*:\s*\\*["'])/g;
 var JSON_PAIRS = 3;
 function withholdJsonLine(line) {
-  const open3 = line.indexOf("{");
+  const open4 = line.indexOf("{");
   const close = line.lastIndexOf("}");
-  if (open3 === -1 || close < open3) return line;
-  const run3 = line.slice(open3, close + 1);
+  if (open4 === -1 || close < open4) return line;
+  const run3 = line.slice(open4, close + 1);
   if ((run3.match(JSON_PAIR)?.length ?? 0) < JSON_PAIRS) return line;
-  return `${line.slice(0, open3)}[block, ${neutral(run3).length} chars, withheld]${line.slice(close + 1)}`;
+  return `${line.slice(0, open4)}[block, ${neutral(run3).length} chars, withheld]${line.slice(close + 1)}`;
 }
 var withholdJson = (text2) => text2.split("\n").map(withholdJsonLine).join("\n");
 function withholdSettings(raw) {
@@ -1283,16 +1286,16 @@ var Guard = class {
 };
 function fencesOutside(text2, skip) {
   const spans2 = [];
-  let open3 = null;
+  let open4 = null;
   for (const found2 of text2.matchAll(/(?:^|\n)[ \t]{0,3}```/g)) {
     if (skip.hits(found2.index, found2.index + found2[0].length)) continue;
-    if (open3 === null) open3 = found2.index;
+    if (open4 === null) open4 = found2.index;
     else {
-      spans2.push([open3, found2.index + found2[0].length]);
-      open3 = null;
+      spans2.push([open4, found2.index + found2[0].length]);
+      open4 = null;
     }
   }
-  if (open3 !== null) spans2.push([open3, text2.length]);
+  if (open4 !== null) spans2.push([open4, text2.length]);
   return spans2;
 }
 var isGap = (char) => char === " " || char === "	";
@@ -1360,16 +1363,16 @@ function dropBlocks(text2, tags, anyOpener) {
   if (!cuts.length) return text2;
   let out = "";
   let at = 0;
-  const join26 = (next) => {
+  const join27 = (next) => {
     const gap = (/\s*$/.exec(out)?.[0] ?? "") + (/^\s*/.exec(next)?.[0] ?? "");
     const breaks = gap.split("\n").length - 1;
     out += (at > 0 && out.trim() && next.trim() ? "\n".repeat(Math.max(0, 2 - breaks)) : "") + next;
   };
   for (const [from, to] of cuts) {
-    join26(text2.slice(at, from));
+    join27(text2.slice(at, from));
     at = to;
   }
-  join26(text2.slice(at));
+  join27(text2.slice(at));
   return trimBlankEdges(out);
 }
 function stripHarness(raw, options = {}) {
@@ -1576,17 +1579,17 @@ var workFor = (context, dest, home) => {
   return bound ? context : noWork(context);
 };
 function splitPastes(prompt) {
-  const open3 = /(?:^|\n)<pasted_content id="([^"\n]{1,128})">\r?\n/g;
+  const open4 = /(?:^|\n)<pasted_content id="([^"\n]{1,128})">\r?\n/g;
   const segments = [];
   let at = 0;
-  for (let found2 = open3.exec(prompt); found2; found2 = open3.exec(prompt)) {
+  for (let found2 = open4.exec(prompt); found2; found2 = open4.exec(prompt)) {
     if (found2.index > at) segments.push({ text: prompt.slice(at, found2.index), pasted: false });
     const closing = `</pasted_content id="${found2[1]}">`;
-    const close = prompt.indexOf(closing, open3.lastIndex);
+    const close = prompt.indexOf(closing, open4.lastIndex);
     const end = close === -1 ? prompt.length : close;
-    segments.push({ text: prompt.slice(open3.lastIndex, end).replace(/\r?\n$/, ""), pasted: true });
+    segments.push({ text: prompt.slice(open4.lastIndex, end).replace(/\r?\n$/, ""), pasted: true });
     at = close === -1 ? prompt.length : close + closing.length;
-    open3.lastIndex = at;
+    open4.lastIndex = at;
   }
   if (at < prompt.length) segments.push({ text: prompt.slice(at), pasted: false });
   return segments;
@@ -1829,7 +1832,7 @@ ${text2}
 var PART_ROOM = HOOK_ROOM - SESSION_ROOM - (leadText("2026-01-01", "x".repeat(PATH_ROOM)).length + 1) - (labelText(PARTS2, PARTS2).length + 1) - fenced("").length;
 var CONTEXT_ROOM = PARTS2 * PART_ROOM;
 var BLOCK = /\n\[instructions\]\n([\s\S]*?)\n\[\/instructions\]/;
-var KEY2 = /^p?\d{1,15}:\d{1,9}(?:,\d{1,15}:\d{1,9}){0,20}$/;
+var KEY = /^p?\d{1,15}:\d{1,9}(?:,\d{1,15}:\d{1,9}){0,20}$/;
 var POINTER = /^(?:Unchanged since|Not yet given|The same as the copy)/;
 var PERSON_HEAD = "your person's own (their Home): ";
 var whoseOf = (head) => head.replace(/^## [^,]*, /, "");
@@ -1889,7 +1892,7 @@ function readServed(text2) {
   } catch {
     return null;
   }
-  const key = typeof body.instructions_key === "string" && KEY2.test(body.instructions_key) ? body.instructions_key : null;
+  const key = typeof body.instructions_key === "string" && KEY.test(body.instructions_key) ? body.instructions_key : null;
   const block = BLOCK.exec(text2)?.[1] ?? null;
   return { key, block: block && !POINTER.test(block) ? block : null, started: !("error" in body) && "resumed" in body };
 }
@@ -1931,7 +1934,7 @@ async function cachedRaw(dataDir2, cwd, dest) {
   if (!owner) return null;
   try {
     const raw = JSON.parse(await readFile3(fileFor(dataDir2, cwd, owner, dest), "utf8"));
-    return raw.owner === owner && typeof raw.key === "string" && KEY2.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
+    return raw.owner === owner && typeof raw.key === "string" && KEY.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
   } catch {
     return null;
   }
@@ -2312,8 +2315,8 @@ var SPOOL_TIDY_BYTES = 1024 * 1024;
 async function tidyUsage(dir) {
   await withLock(join5(dir, LOCK), Date.now(), async () => {
     const aside = join5(dir, `${CLAIM}${randomUUID2()}`);
+    await utimes(join5(dir, SPOOL), /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
     await rename2(join5(dir, SPOOL), aside);
-    await utimes(aside, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
     const bytes = await readFile5(aside);
     const lines = bytes.toString("utf8").split("\n");
     const last = /* @__PURE__ */ new Map();
@@ -2698,11 +2701,7 @@ async function claim(dir, now) {
   const claimed = [];
   const take = async (name) => {
     const target = join5(dir, `${CLAIM}${randomUUID2()}`);
-    await whenLetGo(() => rename2(join5(dir, name), target)).then(
-      // Taken by another meanwhile, it is that one's
-      () => whenLetGo(() => utimes(target, new Date(now), new Date(now))).then(() => claimed.push(target), () => void 0),
-      () => void 0
-    );
+    await whenLetGo(() => utimes(join5(dir, name), new Date(now), new Date(now))).then(() => whenLetGo(() => rename2(join5(dir, name), target))).then(() => claimed.push(target), () => void 0);
   };
   await withLock(join5(dir, LOCK), now, () => take(SPOOL), LOCK_WAIT_MS);
   for (const name of await readdir2(dir)) {
@@ -3098,8 +3097,8 @@ function apply(base, op, before = {}, lifted = {}) {
   const { on, now } = op;
   if (on) {
     for (const id of overtaken(op.keys ?? ["*"])) {
-      const open3 = pause.spans?.find((span) => span.key === (op.keys ? id : null) && span.until === null);
-      if (open3) open3.since = Math.min(open3.since, now);
+      const open4 = pause.spans?.find((span) => span.key === (op.keys ? id : null) && span.until === null);
+      if (open4) open4.since = Math.min(open4.since, now);
     }
   }
   const live = fresh2(op.keys ?? ["*"]);
@@ -3112,8 +3111,8 @@ function apply(base, op, before = {}, lifted = {}) {
     if (active === on) continue;
     if (on) spans2.push({ key, since: now, until: null });
     else {
-      const open3 = spans2.find((span) => span.key === key && span.until === null);
-      if (open3) open3.until = now;
+      const open4 = spans2.find((span) => span.key === key && span.until === null);
+      if (open4) open4.until = now;
       else spans2.push({ key, since: 0, until: now });
     }
   }
@@ -3635,8 +3634,8 @@ async function linuxArgs(kind = "claude", from = process.ppid, proc = PROC) {
   const above = [];
   for (let step = 0; step < WALK && pid > (found2 ? 1 : 0); step += 1) {
     const cmdline = await proc.file(`/proc/${pid}/cmdline`);
-    const stat10 = await proc.file(`/proc/${pid}/stat`);
-    if (cmdline === null || stat10 === null) return found2 && { args: found2, nested: nestedIn(kind, above) || void 0, app: above[0] === "app" };
+    const stat12 = await proc.file(`/proc/${pid}/stat`);
+    if (cmdline === null || stat12 === null) return found2 && { args: found2, nested: nestedIn(kind, above) || void 0, app: above[0] === "app" };
     const args = cmdline.split("\0").filter((arg, index, all) => arg || index < all.length - 1);
     const is = isClaude(args) ? "claude" : isCodex(args) ? found2 && await isLauncher(pid, args, proc) ? "wrapper" : "codex" : EDITOR.test(args[0] ?? "") ? "app" : "other";
     if (found2) above.push(is);
@@ -3646,7 +3645,7 @@ async function linuxArgs(kind = "claude", from = process.ppid, proc = PROC) {
       const window = kind === "codex" || takesStream(args) || TTY.test(input ?? "") && TTY.test(output ?? "");
       outside2 = environ !== null && !INSIDE.test(environ) && window;
     }
-    pid = Number(stat10.slice(stat10.lastIndexOf(")") + 2).split(" ")[1]);
+    pid = Number(stat12.slice(stat12.lastIndexOf(")") + 2).split(" ")[1]);
   }
   if (!found2) return null;
   const app = above.indexOf("app");
@@ -3793,12 +3792,12 @@ async function unixTerminals() {
   }
   const out = await run("/bin/ps", ["-axww", "-o", "pid=,ppid=,uid=,tty=,args="]);
   if (out === null) return null;
-  const open3 = terminalsOfPs(out, uid ?? -1);
-  return startedInside(open3, await startedWith(open3.map(({ pid }) => pid)));
+  const open4 = terminalsOfPs(out, uid ?? -1);
+  return startedInside(open4, await startedWith(open4.map(({ pid }) => pid)));
 }
-function startedInside(open3, started) {
+function startedInside(open4, started) {
   const inside = new Set(started.split("\n").filter((line) => /\s(?:CLAUDECODE|CODEX_THREAD_ID)=\S/.test(line)).map((line) => Number.parseInt(line, 10)));
-  return open3.map(({ pid, ...one2 }) => one2.loose && one2.nested === false && inside.has(pid) ? { ...one2, nested: void 0 } : one2);
+  return open4.map(({ pid, ...one2 }) => one2.loose && one2.nested === false && inside.has(pid) ? { ...one2, nested: void 0 } : one2);
 }
 async function windowsArgs(kind = "claude", limit = PATIENT_MS) {
   const walk = windowsWalk(process.ppid, kind === "claude" ? CLAUDE_MATCH : CODEX_MATCH);
@@ -3817,10 +3816,6 @@ var codexArgs = async (beside = false) => {
   return found2 && isShared(found2.args) ? { ...found2, terminals: await unixTerminals() } : found2;
 };
 
-// src/codex.ts
-import { execFile as execFile2 } from "node:child_process";
-import { open as open2 } from "node:fs/promises";
-
 // src/conversation.ts
 var SESSION_ID = /^[\w.:-]{1,128}$/;
 function conversationId(input) {
@@ -3828,6 +3823,8 @@ function conversationId(input) {
 }
 
 // src/codex.ts
+import { execFile as execFile2 } from "node:child_process";
+import { open as open2 } from "node:fs/promises";
 var EVENTS = /* @__PURE__ */ new Set(["SessionStart", "UserPromptSubmit", "Stop"]);
 var str = (value) => typeof value === "string" && value ? value : null;
 function codexInput(raw) {
@@ -3841,6 +3838,7 @@ function codexInput(raw) {
   if (event === "UserPromptSubmit") out.prompt = raw.prompt;
   if (event === "Stop") {
     out.last_assistant_message = raw.last_assistant_message;
+    if (raw.stop_hook_active === true) out.stop_hook_active = true;
     if (str(raw.transcript_path)) out.transcript_path = raw.transcript_path;
   }
   return out;
@@ -3944,8 +3942,8 @@ function cleanRemote(raw) {
 }
 
 // src/hook.ts
-import { mkdir as mkdir7, readdir as readdir8, readFile as readFile13, rm as rm9, stat as stat8, writeFile as writeFile5 } from "node:fs/promises";
-import { basename as basename2, join as join13 } from "node:path";
+import { mkdir as mkdir9, readdir as readdir8, readFile as readFile14, rm as rm9, stat as stat10, writeFile as writeFile5 } from "node:fs/promises";
+import { basename as basename2, join as join15 } from "node:path";
 
 // src/mid-turn.ts
 import { createReadStream } from "node:fs";
@@ -4343,10 +4341,203 @@ async function readCodexUsage(path, session, hookModel = null) {
   };
 }
 
+// src/track.ts
+import { readFileSync } from "node:fs";
+import { mkdir as mkdir6, readFile as readFile10, stat as stat9 } from "node:fs/promises";
+import { join as join11 } from "node:path";
+
+// src/nudge.ts
+import { mkdir as mkdir5, open as open3, stat as stat8 } from "node:fs/promises";
+import { join as join10 } from "node:path";
+var FILE2 = "nudge.json";
+var MAX_BYTES = 4 * 1024 * 1024;
+async function nudgesOff(dir) {
+  try {
+    return JSON.parse(await textOf(join10(dir, FILE2)))?.off === true;
+  } catch {
+    return false;
+  }
+}
+async function nudge(dir, action) {
+  const off = action === "status" ? await nudgesOff(dir) : action === "off";
+  if (action !== "status") {
+    await mkdir5(dir, { recursive: true });
+    await writeAtomic(join10(dir, FILE2), JSON.stringify({ off }));
+  }
+  return off ? "Nudges are off on this machine. /commonrig:nudge on turns them back on." : "Nudges are on for this machine. /commonrig:nudge off turns them off.";
+}
+var SKIP = /^(node_modules|dist|build|out|public|static|templates|coverage|tests?|fixtures|components?)$/i;
+var REPORT = /^(report|summary|findings|audit|review|analysis|comparison|proposal)$/i;
+function foldersOf(path, cwd) {
+  const full2 = path.replaceAll("\\", "/");
+  const root = typeof cwd === "string" ? `${cwd.replaceAll("\\", "/").replace(/\/$/, "")}/` : null;
+  if (root && full2.toLowerCase().startsWith(root.toLowerCase())) return full2.slice(root.length).split("/").slice(0, -1);
+  return /^(?:[a-z]:)?\//i.test(full2) ? full2.split("/").slice(-2, -1) : full2.split("/").slice(0, -1);
+}
+function reportName(path, cwd) {
+  if (typeof path !== "string") return null;
+  const parts = foldersOf(path, cwd);
+  const name = path.split(/[\\/]/).pop();
+  if (!name || !/\.html?$/i.test(name) || parts.some((part) => SKIP.test(part))) return null;
+  const words = name.slice(0, name.lastIndexOf(".")).split(new RegExp("[^\\p{L}]+|(?<=\\p{Ll})(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})", "u"));
+  if (!words.some((word) => REPORT.test(word)) || words.some((word) => /^(coverage|test|component|template)$/i.test(word))) return null;
+  return name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Quotation_Mark}`]/gu, "").slice(0, 80);
+}
+function unpushedReport(log, cwd) {
+  const calls = /* @__PURE__ */ new Map();
+  for (const line of log.split("\n")) {
+    if (!line.includes("tool_use")) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(row?.message?.content)) continue;
+    for (const tool of row.message.content) {
+      if (row.type === "user" && tool?.type === "tool_result" && tool.is_error === true) calls.delete(tool.tool_use_id);
+      if (row.type !== "assistant") continue;
+      if (tool?.type !== "tool_use" || typeof tool.name !== "string") continue;
+      const { name, input } = tool;
+      if (name === "Write" || name === "Edit" || name === "MultiEdit") {
+        const page = reportName(input?.file_path, cwd);
+        if (page) calls.set(tool.id ?? tool, page);
+      } else if (name.startsWith("mcp__") && name.endsWith("__report_push")) {
+        calls.set(tool.id ?? tool, null);
+      }
+    }
+  }
+  return [...calls.values()].at(-1) ?? null;
+}
+async function reportLine(path, cwd) {
+  if (typeof path !== "string" || !path.endsWith(".jsonl")) return null;
+  try {
+    const info = await stat8(path);
+    if (!info.isFile() || !info.size) return null;
+    const file = await open3(path, "r");
+    try {
+      const tail = Buffer.alloc(Math.min(info.size, MAX_BYTES));
+      const offset = info.size - tail.length;
+      const { bytesRead } = await file.read(tail, 0, tail.length, offset);
+      if (bytesRead !== tail.length) return null;
+      const start = offset ? tail.indexOf(10) + 1 : 0;
+      if (offset && !start) return null;
+      const name = unpushedReport(tail.toString("utf8", start), cwd);
+      return name ? `This session wrote ${name}, a page that reads like a report, and its own log shows no push to CommonRig. If your person should read it and no subagent pushed it, push it with report_push. If not, just finish. This asks once.` : null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+// src/track.ts
+var MARKS2 = "track-asked.json";
+var MAX_MARKS = 200;
+var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+function askLine(counts) {
+  const parts = [counts.unplaced ? `${plural(counts.unplaced, "message")} from the person on no request` : "", counts.unlinked ? `${plural(counts.unlinked, "item")} you filed under no request` : ""].filter(Boolean);
+  return `CommonRig: this session has ${parts.join(" and ")}. Call summary to see them, place each message with prompt_place (a request id, new or none) and link items with request_write items, then finish. This asks once.`;
+}
+var ANSWERED = "";
+async function readMarks(dir) {
+  try {
+    const parsed = JSON.parse(await readFile10(join11(dir, MARKS2), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+async function takeNudgeHold(dir, session, promptId, log = null) {
+  const key = `held:${session}`;
+  const end = `log:${session}`;
+  const marks = await readMarks(dir);
+  if (!promptId || marks[key] !== promptId) return false;
+  const since = log ? await readMidTurn(log, Number(marks[end] ?? 0)).catch(() => null) : { messages: [], whole: true };
+  let answered = !since || since.messages.length > 0 || !(since.whole || "torn" in since);
+  await withLock(join11(dir, "track.lock"), Date.now(), async () => {
+    const { [key]: held, [end]: _, ...rest } = await readMarks(dir);
+    answered ||= held === ANSWERED;
+    if (held === promptId) await writeAtomic(join11(dir, MARKS2), JSON.stringify(rest));
+  }).catch(() => void 0);
+  return !answered;
+}
+async function endNudgeHold(dir, session, promptId) {
+  const key = `held:${session}`;
+  if (!promptId || (await readMarks(dir))[key] !== promptId) return;
+  await withLock(join11(dir, "track.lock"), Date.now(), async () => {
+    const marks = await readMarks(dir);
+    if (marks[key] === promptId) await writeAtomic(join11(dir, MARKS2), JSON.stringify({ ...marks, [key]: ANSWERED }));
+  }).catch(() => void 0);
+}
+function packageInstalled(configDir) {
+  try {
+    return readFileSync(join11(configDir, "settings.json"), "utf8").includes("commonrig/track.mjs");
+  } catch {
+    return false;
+  }
+}
+async function countLine(mode, session, check) {
+  const counts = await check({ client_session: session, ...mode === "end" ? { end: true } : {} });
+  if (mode === "end") return null;
+  const total = (Number(counts.unplaced) || 0) + (Number(counts.unlinked) || 0);
+  return total ? { total, line: askLine(counts) } : null;
+}
+async function pageLine(input, read4) {
+  let timer;
+  try {
+    const limit = new Promise((resolve6) => {
+      timer = setTimeout(() => resolve6(null), 500);
+    });
+    return await Promise.race([read4(input.transcript_path, input.cwd), limit]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function handleTrack(mode, input, deps) {
+  const session = conversationId(input);
+  if (!session || !deps.check || mode === "stop" && input.stop_hook_active === true) return null;
+  const { dataDir: dataDir2, plugin } = deps;
+  if (mode === "stop" && await nudgesOff(dataDir2)) return null;
+  if (await deps.paused?.()) return null;
+  const installed = plugin && packageInstalled(plugin.configDir);
+  const [count, page] = await Promise.all([
+    installed ? null : countLine(mode, session, deps.check).catch(() => null),
+    plugin && mode === "stop" ? pageLine(input, plugin.report ?? reportLine) : null
+  ]);
+  if (!count && !page || await plugin?.unattended?.()) return null;
+  const report = `report:${session}`;
+  await mkdir6(dataDir2, { recursive: true }).catch(() => void 0);
+  const prompt = [input.prompt_id, input.turn_id].find((id) => typeof id === "string") ?? await deps.lastPrompt?.(session);
+  const size = typeof input.transcript_path === "string" ? await stat9(input.transcript_path).then((info) => info.size, () => 0) : 0;
+  const lines = await withLock(join11(dataDir2, "track.lock"), Date.now(), async () => {
+    const marks = await readMarks(dataDir2);
+    const place = count && Number(marks[session] ?? 0) < count.total ? count : null;
+    const push = marks[report] ? null : page;
+    if (!place && !push) return [];
+    const mark = (key, value) => {
+      delete marks[key];
+      marks[key] = value;
+    };
+    if (place) mark(session, place.total);
+    if (push) mark(report, 1);
+    if (prompt) mark(`held:${session}`, prompt);
+    if (prompt && size) mark(`log:${session}`, size);
+    else delete marks[`log:${session}`];
+    const kept = Object.entries(marks).slice(-MAX_MARKS);
+    const saved = await writeAtomic(join11(dataDir2, MARKS2), JSON.stringify(Object.fromEntries(kept))).then(() => true, () => false);
+    return saved ? [place?.line, push].filter(Boolean) : [];
+  }, 25, { patienceMs: 400 });
+  return lines?.length ? JSON.stringify({ decision: "block", reason: lines.join("\n") }) : null;
+}
+
 // src/quota.ts
 import { spawn as spawn2 } from "node:child_process";
-import { readFile as readFile10, writeFile as writeFile4 } from "node:fs/promises";
-import { join as join10 } from "node:path";
+import { readFile as readFile11, writeFile as writeFile4 } from "node:fs/promises";
+import { join as join12 } from "node:path";
 
 // ../domain/src/quota.ts
 var QUOTA_EVERY_MS = 5 * 6e4;
@@ -4395,7 +4586,7 @@ var POST_STALE_MS = 2 * 6e4;
 var OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key";
 var read2 = async (path) => {
   try {
-    return JSON.parse(await readFile10(path, "utf8"));
+    return JSON.parse(await readFile11(path, "utf8"));
   } catch {
     return null;
   }
@@ -4422,13 +4613,13 @@ var left = (value) => typeof value === "number" ? `${Math.round(value)}%` : "?";
 async function recordStatusline(dir, raw, now, env = process.env) {
   const readings = claudeReadings(raw, accountLabel(env));
   if (!readings.length) return "";
-  await writeFile4(join10(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
+  await writeFile4(join12(dir, QUOTA_FILE), JSON.stringify({ at: now, readings }));
   const five = readings.find((row) => row.window === "five_hour");
   const seven = readings.find((row) => row.window === "seven_day");
   return `5h ${left(five?.used_pct)} \xB7 7d ${left(seven?.used_pct)}`;
 }
 async function postDue(dir, now) {
-  const state = await read2(join10(dir, QUOTA_STATE));
+  const state = await read2(join12(dir, QUOTA_STATE));
   if (!state) return true;
   if (state.off_until && now < state.off_until) return false;
   return now - state.sent_at >= QUOTA_EVERY_MS;
@@ -4443,19 +4634,19 @@ async function gather(dir, env, fetcher, clock) {
     } catch {
     }
   }
-  const local = await read2(join10(dir, QUOTA_FILE));
+  const local = await read2(join12(dir, QUOTA_FILE));
   if (local?.readings) held.unshift(local);
   return (now) => held.flatMap(({ at, readings }) => readings.map((row) => ({ ...row, age_ms: Math.max(0, now - (at || 0)) })));
 }
 async function postQuota(dir, call, clock = Date.now, env = process.env, fetcher = fetch, force = false) {
-  const done = await withLock(join10(dir, `${QUOTA_STATE}.lock`), Date.now(), async () => {
+  const done = await withLock(join12(dir, `${QUOTA_STATE}.lock`), Date.now(), async () => {
     if (!force && !await postDue(dir, clock())) return "not due";
     const aged = await gather(dir, env, fetcher, clock);
     if (!aged(clock()).length) return "nothing to send";
     const said2 = JSON.parse(await call(() => aged(clock())));
     const off = said2.on === false;
     const now = clock();
-    await writeFile4(join10(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
+    await writeFile4(join12(dir, QUOTA_STATE), JSON.stringify({ sent_at: now, ...off ? { off_until: now + OFF_BACKOFF_MS } : {} }));
     return off ? "off" : "sent";
   }, void 0, { staleMs: POST_STALE_MS, ...force ? { patienceMs: 2e4 } : {} });
   return done ?? "busy";
@@ -4494,8 +4685,8 @@ function runIdentity(env, session, harness2 = "claude") {
 
 // src/live.ts
 import { createHash as createHash4 } from "node:crypto";
-import { mkdir as mkdir5, readdir as readdir6, readFile as readFile11, rm as rm7 } from "node:fs/promises";
-import { join as join11 } from "node:path";
+import { mkdir as mkdir7, readdir as readdir6, readFile as readFile12, rm as rm7 } from "node:fs/promises";
+import { join as join13 } from "node:path";
 var BEAT_MS = 3e4;
 var SWITCH_MS = 5e3;
 var BEAT_KEEP_MS = 24 * 60 * 6e4;
@@ -4504,25 +4695,25 @@ var TOOL = /^[\w.:-]{1,64}$/;
 var AGENT = /^[\w.-]{1,64}$/;
 var toolName = (value) => typeof value === "string" && TOOL.test(value) ? value : null;
 var agentOf = (value) => typeof value === "string" && AGENT.test(value) ? value : null;
-var markOf2 = (dir, session, agent) => join11(dir, BEATS, createHash4("sha256").update(`${session}
+var markOf2 = (dir, session, agent) => join13(dir, BEATS, createHash4("sha256").update(`${session}
 ${agent ?? ""}`).digest("hex").slice(0, 24));
 async function beatDue(dir, session, agent, now, tool = null) {
   const mark = markOf2(dir, session, agent);
-  const [at, said2] = (await readFile11(mark, "utf8").catch(() => "")).split("\n");
+  const [at, said2] = (await readFile12(mark, "utf8").catch(() => "")).split("\n");
   const last = Number(at);
   const since = now - last;
   const held = Number.isFinite(last) && last > 0 && now >= last && since < BEAT_MS;
   if (held && ((said2 ?? "") === (tool ?? "") || since < SWITCH_MS)) return false;
-  await mkdir5(join11(dir, BEATS), { recursive: true });
+  await mkdir7(join13(dir, BEATS), { recursive: true });
   await writeAtomic(mark, `${now}
 ${tool ?? ""}`).catch(() => void 0);
   return true;
 }
 async function pruneBeats(dir, now) {
-  const names = await readdir6(join11(dir, BEATS)).catch(() => []);
+  const names = await readdir6(join13(dir, BEATS)).catch(() => []);
   for (const name of names) {
-    const path = join11(dir, BEATS, name);
-    const last = Number((await readFile11(path, "utf8").catch(() => "0")).split("\n")[0]);
+    const path = join13(dir, BEATS, name);
+    const last = Number((await readFile12(path, "utf8").catch(() => "0")).split("\n")[0]);
     if (!Number.isFinite(last) || now - last > BEAT_KEEP_MS) await rm7(path, { force: true }).catch(() => void 0);
   }
 }
@@ -4798,8 +4989,8 @@ var LEAD_IN = new RegExp(`(?::|\\.\\.\\.|${String.fromCharCode(8230)})\\s*$`);
 
 // src/card-cache.ts
 import { createHash as createHash5 } from "node:crypto";
-import { lstat as lstat2, mkdir as mkdir6, readdir as readdir7, readFile as readFile12, rm as rm8 } from "node:fs/promises";
-import { join as join12 } from "node:path";
+import { lstat as lstat2, mkdir as mkdir8, readdir as readdir7, readFile as readFile13, rm as rm8 } from "node:fs/promises";
+import { join as join14 } from "node:path";
 var GET_TOOL = /^mcp__[\w-]*commonrig[\w-]*__get$/;
 var STALE_DAYS = 7;
 var DAY_MS = 864e5;
@@ -4810,12 +5001,12 @@ var NOT_KEPT = /* @__PURE__ */ new Set(["rule", "package", "models"]);
 var DIGEST = /^[0-9a-f]{16,128}$/;
 var SKILL_ASK = /^skill:[a-z0-9][a-z0-9:-]{0,130}(?:\/[\w./-]{1,380})?$/;
 var HEAD = /^<!-- commonrig copy (\{.*\}) -->$/;
-var folderOf = (dataDir2, owner, dest) => join12(dataDir2, "cards", createHash5("sha256").update(`${owner}
+var folderOf = (dataDir2, owner, dest) => join14(dataDir2, "cards", createHash5("sha256").update(`${owner}
 ${dest ?? ""}`).digest("hex").slice(0, 16));
 var fileOf = (get) => `${get.replace(/^skill:/, "").replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "").slice(0, 60)}.${createHash5("sha256").update(get).digest("hex").slice(0, 8)}.md`;
-var FILE2 = /^[\w][\w.-]{0,60}\.[0-9a-f]{8}\.md$/;
+var FILE3 = /^[\w][\w.-]{0,60}\.[0-9a-f]{8}\.md$/;
 async function ownFolder2(dataDir2, folder) {
-  for (const path of [join12(dataDir2, "cards"), folder]) if ((await lstat2(path).catch(() => null))?.isDirectory() !== true) return false;
+  for (const path of [join14(dataDir2, "cards"), folder]) if ((await lstat2(path).catch(() => null))?.isDirectory() !== true) return false;
   return true;
 }
 function readCard(text2) {
@@ -4840,9 +5031,9 @@ function readCard(text2) {
 }
 async function copiesIn(folder) {
   const out = [];
-  for (const file of (await readdir7(folder).catch(() => [])).filter((name) => FILE2.test(name))) {
+  for (const file of (await readdir7(folder).catch(() => [])).filter((name) => FILE3.test(name))) {
     try {
-      const head = JSON.parse(HEAD.exec((await readFile12(join12(folder, file), "utf8")).split("\n", 1)[0] ?? "")?.[1] ?? "");
+      const head = JSON.parse(HEAD.exec((await readFile13(join14(folder, file), "utf8")).split("\n", 1)[0] ?? "")?.[1] ?? "");
       const at = Date.parse(head.fetched_at);
       if (typeof head.get === "string" && fileOf(head.get) === file && Number.isFinite(at)) out.push({ ...head, file, at });
     } catch {
@@ -4865,7 +5056,7 @@ async function noteCard(dataDir2, asked, response, now, dest) {
     } catch {
       return;
     }
-    if (code === "not_found" && asked && SKILL_ASK.test(asked) && await ownFolder2(dataDir2, folder)) await rm8(join12(folder, fileOf(asked)), { force: true });
+    if (code === "not_found" && asked && SKILL_ASK.test(asked) && await ownFolder2(dataDir2, folder)) await rm8(join14(folder, fileOf(asked)), { force: true });
     return;
   }
   if (card.words.length > MAX_CHARS) return;
@@ -4877,10 +5068,10 @@ async function noteCard(dataDir2, asked, response, now, dest) {
     card.words,
     ""
   ];
-  await mkdir6(folder, { recursive: true, mode: 448 });
+  await mkdir8(folder, { recursive: true, mode: 448 });
   if (!await ownFolder2(dataDir2, folder)) return;
-  await writeAtomic(join12(folder, fileOf(card.get)), lines.join("\n"));
-  for (const old of (await copiesIn(folder)).slice(MAX_COPIES)) await rm8(join12(folder, old.file), { force: true }).catch(() => void 0);
+  await writeAtomic(join14(folder, fileOf(card.get)), lines.join("\n"));
+  for (const old of (await copiesIn(folder)).slice(MAX_COPIES)) await rm8(join14(folder, old.file), { force: true }).catch(() => void 0);
 }
 async function cardsLine(dataDir2, now, dest) {
   if (dest === null) return null;
@@ -4907,7 +5098,7 @@ async function cardsLine(dataDir2, now, dest) {
 // src/hook.ts
 var realSource = (session) => sessionSource(process.env, claudeArgs, session);
 var NO_REPLY = "none";
-var replyFile = (dir, session, promptId) => join13(dir, "sessions", `${createHash6("sha256").update(session).digest("hex").slice(0, 32)}.${createHash6("sha256").update(promptId).digest("hex").slice(0, 24)}.reply`);
+var replyFile = (dir, session, promptId) => join15(dir, "sessions", `${createHash6("sha256").update(session).digest("hex").slice(0, 32)}.${createHash6("sha256").update(promptId).digest("hex").slice(0, 24)}.reply`);
 async function setReply(dir, session, promptId, dest) {
   const file = replyFile(dir, session, promptId);
   if (dest === null) return writeAtomic(file, NO_REPLY);
@@ -4918,7 +5109,7 @@ async function noReply(dir, session, turn) {
   await patchSession(dir, session, () => ({ skipped: turn }));
 }
 async function replyOf(dir, session, promptId) {
-  const text2 = await readFile13(replyFile(dir, session, promptId), "utf8").catch(() => void 0);
+  const text2 = await readFile14(replyFile(dir, session, promptId), "utf8").catch(() => void 0);
   return !text2 ? void 0 : text2 === NO_REPLY ? null : text2;
 }
 var SOON_MS = 2e3;
@@ -4937,7 +5128,7 @@ var firstWent = (dir, session, turn, wait) => soon(async () => {
 async function turnPrompt(dir, session, turn, prompt, key) {
   const words = createHmac3("sha256", key).update(prompt).digest("hex").slice(0, 32);
   const file = replyFile(dir, session, turn).replace(/reply$/, "turn");
-  const written = () => soon(async () => await readFile13(file, "utf8").catch(() => "") || void 0);
+  const written = () => soon(async () => await readFile14(file, "utf8").catch(() => "") || void 0);
   const first2 = await writeFile5(file, words, { flag: "wx", mode: 384 }).then(() => words, (error) => error.code === "EEXIST" ? written() : words);
   return first2 === words ? turn : `${turn.slice(0, 90)}-${words}`;
 }
@@ -4949,7 +5140,7 @@ async function holdStart(dir, session, turn) {
   const file = replyFile(dir, session, turn).replace(/reply$/, `${seen}.${randomBytes2(6).toString("hex")}.filing`);
   const write2 = (text2) => writeFile5(file, text2, { mode: 384 });
   const inState = () => patchSession(dir, session, (now) => ({ keptBack: Math.max(Number(now.keptBack ?? 0), seen) })).catch(() => void 0);
-  await mkdir7(join13(dir, "sessions"), { recursive: true, mode: 448 }).then(() => write2("")).catch(inState);
+  await mkdir9(join15(dir, "sessions"), { recursive: true, mode: 448 }).then(() => write2("")).catch(inState);
   return {
     seen,
     async release(opened = false) {
@@ -4968,11 +5159,11 @@ var orGone = (error) => {
 async function holdsOf(dir, session, turn) {
   const lead = basename2(replyFile(dir, session, turn ?? ""), "reply").slice(0, turn === void 0 ? 33 : void 0);
   const found2 = [];
-  for (const name of await readdir8(join13(dir, "sessions")).catch(orGone) ?? []) {
+  for (const name of await readdir8(join15(dir, "sessions")).catch(orGone) ?? []) {
     if (!name.startsWith(lead) || !name.endsWith(".filing")) continue;
-    const file = join13(dir, "sessions", name);
-    const word = await readFile13(file, "utf8").catch(orGone);
-    const info = await stat8(file).catch(orGone);
+    const file = join15(dir, "sessions", name);
+    const word = await readFile14(file, "utf8").catch(orGone);
+    const info = await stat10(file).catch(orGone);
     if (word !== null && info) found2.push({ file, seen: Number(/\.(\d+)\.[0-9a-f]+\.filing$/.exec(name)?.[1] ?? 0), word, age: Date.now() - info.mtimeMs });
   }
   return found2;
@@ -4994,12 +5185,12 @@ var shaped2 = (value, shape) => {
   return text2 && shape.test(text2) ? text2 : null;
 };
 async function installKey(dir) {
-  await mkdir7(join13(dir, "sessions"), { recursive: true, mode: 448 });
-  const file = join13(dir, "install.key");
-  const existing = await readFile13(file, "utf8").catch(() => "");
+  await mkdir9(join15(dir, "sessions"), { recursive: true, mode: 448 });
+  const file = join15(dir, "install.key");
+  const existing = await readFile14(file, "utf8").catch(() => "");
   if (INSTALL_KEY.test(existing)) return existing;
   await writeAtomic(file, randomBytes2(32).toString("hex"));
-  return readFile13(file, "utf8");
+  return readFile14(file, "utf8");
 }
 var git = (cwd, args) => new Promise((resolve6) => {
   execFile3("git", ["-C", cwd, ...args], { timeout: 1500 }, (error, stdout) => resolve6(error ? null : stdout.trim() || null));
@@ -5009,9 +5200,9 @@ var gitRoot = (cwd) => git(cwd, ["rev-parse", "--show-toplevel"]);
 function normaliseRemote2(url) {
   return url.replace(/^[a-z+]+:\/\//i, "").replace(/^[^/@]*@/, "").replace(/:\d+(?=\/)/, "").replace(/:(?=[^/\d])/, "/").replace(/\.git\/?$/, "").replace(/\/$/, "").toLowerCase();
 }
-var sessionFile = (dir, session) => join13(dir, "sessions", `${createHash6("sha256").update(session).digest("hex").slice(0, 32)}.json`);
-function* fragments(text2, open3) {
-  let start = text2.indexOf(open3) + 1;
+var sessionFile = (dir, session) => join15(dir, "sessions", `${createHash6("sha256").update(session).digest("hex").slice(0, 32)}.json`);
+function* fragments(text2, open4) {
+  let start = text2.indexOf(open4) + 1;
   if (!start || text2.slice(0, start - 1).trim()) return;
   let depth = 0;
   let quoted3 = false;
@@ -5066,10 +5257,10 @@ function salvageSession(text2) {
 async function loadSession(dir, file) {
   let text2;
   try {
-    text2 = await readFile13(file, "utf8");
+    text2 = await readFile14(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
-      const bad = await readFile13(file + ".bad", "utf8").catch(() => null);
+      const bad = await readFile14(file + ".bad", "utf8").catch(() => null);
       return { state: bad === null ? {} : salvageSession(bad) };
     }
     await recordDrop(dir, "session_read_error").catch(() => void 0);
@@ -5086,9 +5277,10 @@ async function loadSession(dir, file) {
 async function readSession(dir, session) {
   return (await loadSession(dir, sessionFile(dir, session)))?.state ?? {};
 }
+var lastPrompt = async (dir, session) => (await readSession(dir, session)).promptId;
 async function sessionStamp(file) {
   try {
-    const info = await stat8(file);
+    const info = await stat10(file);
     return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
     if (error.code === "ENOENT") return null;
@@ -5115,7 +5307,7 @@ async function patchSession(dir, session, change2, startFallback) {
     if (!patch) return;
     if (owns && read4.bad !== void 0) {
       const bad = read4.bad;
-      const moved2 = await renameWithRetry(file, file + ".bad", async () => await owns() && await readFile13(file, "utf8") === bad).catch(() => null);
+      const moved2 = await renameWithRetry(file, file + ".bad", async () => await owns() && await readFile14(file, "utf8") === bad).catch(() => null);
       if (moved2 === null) return busy();
       if (!moved2) {
         if (!await owns()) return busy();
@@ -5143,14 +5335,14 @@ async function sessionDest(dir, session, now) {
 var PRUNE_EVERY_MS = 24 * 60 * 6e4;
 var PRUNE_MARK = "sessions.pruned";
 async function pruneSessions(dir, now) {
-  const mark = join13(dir, PRUNE_MARK);
-  const last = await readFile13(mark, "utf8").then((text2) => Number(text2), () => 0);
+  const mark = join15(dir, PRUNE_MARK);
+  const last = await readFile14(mark, "utf8").then((text2) => Number(text2), () => 0);
   if (Number.isFinite(last) && last <= now && now - last < PRUNE_EVERY_MS) return;
   await writeAtomic(mark, String(now));
-  const folder = join13(dir, "sessions");
+  const folder = join15(dir, "sessions");
   for (const name of await readdir8(folder)) {
-    const file = join13(folder, name);
-    const modified = await stat8(file).then((info) => info.mtimeMs, () => now);
+    const file = join15(folder, name);
+    const modified = await stat10(file).then((info) => info.mtimeMs, () => now);
     if (now - modified > SESSION_MAX_AGE_MS) await rm9(file, { force: true }).catch(() => void 0);
   }
   await sweepTemps(dir, now);
@@ -5159,9 +5351,9 @@ var TEMP = /^(?:held\.waiting\.jsonl|held\.jsonl|held\.old\.\d{4}-\d{2}\.\d+\.js
 var TEMP_MAX_AGE_MS = 24 * 60 * 6e4;
 async function sweepTemps(dir, now) {
   for (const name of (await readdir8(dir)).filter((one2) => TEMP.test(one2))) {
-    const file = join13(dir, name);
-    const modified = await stat8(file).then((info) => info.mtimeMs, () => now);
-    if (now - modified > TEMP_MAX_AGE_MS && await stat8(join13(dir, name.replace(/\.[0-9a-f-]{36}\.tmp$/, ""))).then(() => true, () => false)) await rm9(file, { force: true }).catch(() => void 0);
+    const file = join15(dir, name);
+    const modified = await stat10(file).then((info) => info.mtimeMs, () => now);
+    if (now - modified > TEMP_MAX_AGE_MS && await stat10(join15(dir, name.replace(/\.[0-9a-f-]{36}\.tmp$/, ""))).then(() => true, () => false)) await rm9(file, { force: true }).catch(() => void 0);
   }
 }
 var pathKey = (path, key) => {
@@ -5297,8 +5489,8 @@ var noteHeld = (dataDir2, route, now) => relabelHeld(dataDir2, now, (entry) => {
 });
 var foreign = (entry, route) => !entry.dest && !entry.here && (entry.as ?? "") !== (route.by ?? "");
 function reachOffDest(route, where2) {
-  const open3 = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
-  const decided = destinationFor(open3, where2.local.cwd, where2.local.remote, normaliseRemote2);
+  const open4 = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
+  const decided = destinationFor(open4, where2.local.cwd, where2.local.remote, normaliseRemote2);
   return "dest" in decided ? decided.dest : void 0;
 }
 var asTyped = (row) => row.text !== null && !stripHarness(row.text).stripped && !row.truncated && Object.keys(row.redactions ?? {}).length === 0 && !/(?:withheld|chars dropped)\]/.test(row.text);
@@ -5445,6 +5637,7 @@ async function filePrompt(input, session, key, deps, running, { state, prompt, t
   const filed = await orKeep(fileMessage(dataDir2, prompt, screened.text, { ...place.context, ...said2.work, client_prompt_id: promptId }, said2.source, key, place, deps, { entrypoint: said2.entrypoint, inbound: inboundOf(input), under: under2, ...slow ? { asking: deps.now() + ASK_MS } : {} }));
   const replyTo = "held" in filed ? null : filed.dest ?? null;
   if (deps.routing && !joined2) await setReply(dataDir2, session, promptId, replyTo);
+  if (joined2) await endNudgeHold(dataDir2, session, given);
   const apart = deps.routing === true && joined2 && (replyTo === null || replyTo !== await firstWent(dataDir2, session, given));
   if (apart) await setReply(dataDir2, session, given, null);
   const back = apart || "held" in filed;
@@ -5529,7 +5722,7 @@ async function keepMidTurn(message, input, session, state, key, deps, said2, ask
     const ended = await where(input, session, state, key, deps, list2);
     const files = state.dest ?? state.lastDest;
     const elsewhere = files !== void 0 && files !== (await readRoute(dataDir2))?.here;
-    if (ended.local.remote !== null || elsewhere || !await stat8(message.cwd).then(() => true, () => false)) {
+    if (ended.local.remote !== null || elsewhere || !await stat10(message.cwd).then(() => true, () => false)) {
       place.local.remote = REMOTE_UNKNOWN;
       place.pauseKeys = [.../* @__PURE__ */ new Set([...place.pauseKeys, ...ended.pauseKeys])];
     }
@@ -5547,7 +5740,7 @@ var isRunning = (pid) => {
   }
 };
 var HOLDER_MS = 24 * 60 * 6e4;
-var holderFile = (dir, pid) => join13(dir, "sessions", `z-${pid}.holder`);
+var holderFile = (dir, pid) => join15(dir, "sessions", `z-${pid}.holder`);
 var sessionHash = (session) => createHash6("sha256").update(session).digest("hex").slice(0, 32);
 async function takeOn(session, deps) {
   const pid = claudePid(deps);
@@ -5559,7 +5752,7 @@ async function holdersNow(holders, session, deps) {
   const live = [];
   for (const [pid, at] of kept) {
     if (!/^[1-9]\d{0,9}$/.test(pid) || typeof at !== "number" || deps.now() - at >= HOLDER_MS || !(deps.alive ?? isRunning)(Number(pid))) continue;
-    if (await readFile13(holderFile(deps.dataDir, pid), "utf8").catch(() => "") === sessionHash(session)) live.push([pid, at]);
+    if (await readFile14(holderFile(deps.dataDir, pid), "utf8").catch(() => "") === sessionHash(session)) live.push([pid, at]);
   }
   return Object.fromEntries(live);
 }
@@ -5676,7 +5869,7 @@ async function spoolTotals(input, session, state, key, deps) {
     return recordDrop(deps.dataDir, "usage_held");
   }
   const previous = shaped2(input.previous_session ?? input.session_id, SESSION_ID);
-  if (previous && previous !== session && await stat8(sessionFile(deps.dataDir, previous)).then(() => true, () => false)) {
+  if (previous && previous !== session && await stat10(sessionFile(deps.dataDir, previous)).then(() => true, () => false)) {
     totals.previous_session = previous;
   }
   const routedAt = deps.routing ? state.routedAt : void 0;
@@ -5722,7 +5915,8 @@ async function onStop(input, session, key, deps) {
     return null;
   });
   if (!settle && deps.routing) return recordDrop(dataDir2, "reply_of_split");
-  await keepReply(input, session, state, key, deps);
+  const nudged = input.stop_hook_active === true && await takeNudgeHold(dataDir2, session, turn, str2(input.transcript_path));
+  if (!nudged) await keepReply(input, session, state, key, deps);
   await settle?.().catch(() => void 0);
 }
 async function keepReply(input, session, state, key, deps) {
@@ -5802,8 +5996,8 @@ async function startRouted(dataDir2, given, cwd, remote, now, ran = {}) {
   const prompt = typeof given.prompt === "string" ? given.prompt : null;
   const marker = prompt !== null && prompt !== GAP_MARKER ? { prompt: GAP_MARKER } : {};
   if (!route) return marker;
-  const open3 = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
-  const decided = destinationFor(open3, cwd, remote, normaliseRemote2);
+  const open4 = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
+  const decided = destinationFor(open4, cwd, remote, normaliseRemote2);
   if (!("dest" in decided)) return marker;
   const folder = decided.dest;
   const named = str2(given.in_workspace)?.trim().toLowerCase() ?? null;
@@ -6096,9 +6290,9 @@ async function promptsUnheard(dataDir2, session) {
 // src/put.ts
 import { execFile as execFile4 } from "node:child_process";
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { readFile as readFile14, rm as rm10 } from "node:fs/promises";
+import { readFile as readFile15, rm as rm10 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join14 } from "node:path";
+import { join as join16 } from "node:path";
 var LINK = /^\/up\/ws_[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{43}$/;
 function linkProblem(link2, signedInTo) {
   let url;
@@ -6134,13 +6328,13 @@ async function webpOf(file, bytes, run3 = runCommand) {
   if (!TO_WEBP.test(file)) return { bytes, note: "" };
   let found2 = false;
   for (const converter of CONVERTERS) {
-    const output = join14(tmpdir(), `cr-put-${randomBytes3(6).toString("hex")}.webp`);
+    const output = join16(tmpdir(), `cr-put-${randomBytes3(6).toString("hex")}.webp`);
     try {
       const ran = await run3(converter.cmd, converter.args(file, output));
       if (ran === "missing") continue;
       found2 = true;
       if (ran !== "ok") continue;
-      const made = await readFile14(output).catch(() => null);
+      const made = await readFile15(output).catch(() => null);
       if (!made || !isWebp(made)) continue;
       if (made.length >= bytes.length) return { bytes, note: `sent as is: webp came out no smaller (${kb(made.length)} from ${kb(bytes.length)})` };
       return { bytes: made, note: `sent as webp (${kb(made.length)} from ${kb(bytes.length)})` };
@@ -6160,7 +6354,7 @@ async function runPut(flags2, signedInTo, send = fetch, run3 = runCommand) {
   if (!file || !link2) return { ok: false, line: "usage: helper put <file> <upload link from CommonRig's file tool, action upload>" };
   const problem = linkProblem(link2, signedInTo);
   if (problem) return { ok: false, line: `not sent: ${problem}` };
-  const original = await readFile14(file).catch(() => null);
+  const original = await readFile15(file).catch(() => null);
   if (!original) return { ok: false, line: `not sent: can't read ${file}` };
   const { bytes, note } = keep ? { bytes: original, note: TO_WEBP.test(file) ? "sent as is (--keep)" : "" } : await webpOf(file, original, run3);
   const response = await send(link2, { method: "PUT", body: bytes, headers: { "content-length": String(bytes.length) }, redirect: "error" });
@@ -6170,7 +6364,7 @@ ${note}` : body };
 }
 
 // src/decide.ts
-import { readFile as readFile15 } from "node:fs/promises";
+import { readFile as readFile16 } from "node:fs/promises";
 var DECIDE_TIMEOUT_MS = 1500;
 var PRESETS = ["reads_like", "pick_best_hit", "covers_topic", "lane_state", "failure_triage", "skill_suggest"];
 var flag = (flags2, name) => {
@@ -6184,7 +6378,7 @@ async function decideArgs(flags2) {
   const caller = flag(flags2, "--caller");
   const timeout2 = Number(flag(flags2, "--timeout") ?? 1e3);
   if (!stateFile) return "usage: helper decide --preset <name> --state-file <input.json> | --state-file <state> --questions-file <questions.json> [--caller <label>] [--timeout <ms>]";
-  const text2 = await readFile15(stateFile, "utf8");
+  const text2 = await readFile16(stateFile, "utf8");
   const extra = { ...caller ? { caller } : {}, timeout_ms: Number.isFinite(timeout2) ? Math.min(Math.max(timeout2, 300), 1e3) : 1e3 };
   if (preset) {
     if (!PRESETS.includes(preset)) return `preset is one of ${PRESETS.join(", ")}`;
@@ -6196,13 +6390,13 @@ async function decideArgs(flags2) {
     state = JSON.parse(text2);
   } catch {
   }
-  return { state, questions: JSON.parse(await readFile15(questionsFile, "utf8")), ...extra };
+  return { state, questions: JSON.parse(await readFile16(questionsFile, "utf8")), ...extra };
 }
 
 // src/raise.ts
-import { readFile as readFile16 } from "node:fs/promises";
+import { readFile as readFile17 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join as join15 } from "node:path";
+import { join as join17 } from "node:path";
 
 // ../domain/src/issue-fields.ts
 var SEVERITIES = ["critical", "high", "medium", "low"];
@@ -6217,9 +6411,9 @@ var MAX_BODY_BYTES = 2e4;
 var MAX_REPORT_BYTES = 6e4;
 var TIMEOUT_MS = 1e4;
 var MAX_TAG_CHARS = 40;
-var intakeDir = () => process.env.COMMONRIG_INTAKE_DIR || join15(homedir(), ".commonrig-intake");
+var intakeDir = () => process.env.COMMONRIG_INTAKE_DIR || join17(homedir(), ".commonrig-intake");
 var one = (flags2, name) => flagValues(flags2, name).at(-1);
-async function raiseArgs(flags2, read4 = readFile16) {
+async function raiseArgs(flags2, read4 = readFile17) {
   const title = one(flags2, "--title")?.trim();
   const kind = one(flags2, "--kind") ?? "bug";
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
@@ -6247,9 +6441,10 @@ async function raise(dir, args, fetcher = fetch) {
     const { closed = [], noted = [] } = done.said;
     return { ok: true, line: closed.length || noted.length ? [closed.length ? `${closed.join(", ")} closed` : "", noted.length ? `${noted.join(", ")} noted, someone has it` : ""].filter(Boolean).join("; ") : "nothing open to close" };
   }
-  return { ok: true, line: done.said.again ? `${done.said.id} ${done.said.reopened ? "opened again" : "seen again"}, ${done.said.count} times` : `${done.said.id} raised, not planned` };
+  return { ok: true, line: raisedLine(done.said) };
 }
-async function reportArgs(flags2, read4 = readFile16) {
+var raisedLine = ({ id, again, reopened, count }) => again ? `${id} ${reopened ? "opened again" : "seen again"}, ${count} times` : `${id} raised, not planned`;
+async function reportArgs(flags2, read4 = readFile17) {
   const title = one(flags2, "--title")?.trim();
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
   const file = one(flags2, "--body-file");
@@ -6268,7 +6463,7 @@ async function pushReport(dir, args, fetcher = fetch) {
   if ("line" in done) return done;
   return { ok: true, line: done.said.again ? `${done.said.id} seen again, ${done.said.count} times` : `${done.said.id} pushed to the Inbox` };
 }
-async function checklistArgs(flags2, read4 = readFile16) {
+async function checklistArgs(flags2, read4 = readFile17) {
   const title = one(flags2, "--title")?.trim();
   const key = one(flags2, "--key")?.trim();
   const source = (one(flags2, "--source") ?? process.env.COMMONRIG_SOURCE ?? "command line").trim();
@@ -6329,14 +6524,14 @@ async function callIntake(dir, tool, args, fetcher, mayMakeNothing = false) {
 }
 
 // src/runner-adapters.ts
-import { readFile as readFile17 } from "node:fs/promises";
-import { join as join16 } from "node:path";
+import { readFile as readFile18 } from "node:fs/promises";
+import { join as join18 } from "node:path";
 var RUNNER_HARNESSES = ["claude", "codex", "opencode", "custom"];
 async function runnerCommand(harness2, dir, session) {
   if (harness2 === "claude") return { command: "claude", args: ["-p", ...session ? ["--session-id", session] : []] };
   if (harness2 === "codex") return { command: "codex", args: ["exec", "-"] };
   if (harness2 === "opencode") return { command: "opencode", args: ["run"] };
-  const config = JSON.parse(await readFile17(join16(dir, "executor.json"), "utf8"));
+  const config = JSON.parse(await readFile18(join18(dir, "executor.json"), "utf8"));
   if (!config || typeof config !== "object") throw new Error("executor.json must contain command and args");
   const { command: command2, args } = config;
   if (typeof command2 !== "string" || !command2.trim() || command2.includes("\0") || !Array.isArray(args) || !args.every((arg) => typeof arg === "string" && !arg.includes("\0"))) throw new Error("executor.json must contain a command and an array of string arguments");
@@ -6346,9 +6541,9 @@ async function runnerCommand(harness2, dir, session) {
 // src/runner.ts
 import { spawn as spawn3 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { lstat as lstat3, mkdir as mkdir8, readdir as readdir9, readFile as readFile18, rename as rename4, rm as rm11, writeFile as writeFile6 } from "node:fs/promises";
+import { lstat as lstat3, mkdir as mkdir10, readdir as readdir9, readFile as readFile19, rename as rename4, rm as rm11, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join17, parse as parse3, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname3, join as join19, parse as parse3, resolve as resolve2, sep } from "node:path";
 
 // ../domain/src/export-tree.ts
 var TITLES = {
@@ -6614,8 +6809,8 @@ var RUNNER_POLL_MS = 2 * 60 * 1e3;
 var TIMEOUT_MS2 = 15e3;
 var SUMMARY_CHARS = 1500;
 var RUN_LIMIT_MS = 2 * 60 * 60 * 1e3;
-var runnerDir = () => process.env.COMMONRIG_RUNNER_DIR || join17(homedir2(), ".commonrig-runner");
-var exportDir = (dir) => process.env.COMMONRIG_EXPORT_DIR || join17(dir, "export");
+var runnerDir = () => process.env.COMMONRIG_RUNNER_DIR || join19(homedir2(), ".commonrig-runner");
+var exportDir = (dir) => process.env.COMMONRIG_EXPORT_DIR || join19(dir, "export");
 var MAX_PAGES = 1e4;
 async function runnerCall(dir, name, args, fetcher = fetch) {
   const held = await readCredentials(dir);
@@ -6723,15 +6918,15 @@ async function readLinks(links, read4 = readLink) {
 var summaryOf = (tail) => maskSecrets(tail.trim().slice(-SUMMARY_CHARS));
 async function readPrompted(dir) {
   try {
-    return new Set(JSON.parse(await readFile18(join17(dir, "prompted.json"), "utf8")));
+    return new Set(JSON.parse(await readFile19(join19(dir, "prompted.json"), "utf8")));
   } catch {
     return /* @__PURE__ */ new Set();
   }
 }
 async function writeBrief(dir, record) {
-  const folder = join17(dir, "briefs");
-  await mkdir8(folder, { recursive: true, mode: 448 });
-  const path = join17(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
+  const folder = join19(dir, "briefs");
+  await mkdir10(folder, { recursive: true, mode: 448 });
+  const path = join19(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
   await writeFile6(path, record.brief, { mode: 384 });
   return path;
 }
@@ -6798,14 +6993,14 @@ async function pullExport(dir, parts, io) {
   }
   const fresh2 = `${target}.new`;
   await rm11(fresh2, { recursive: true, force: true });
-  await mkdir8(fresh2, { recursive: true, mode: 448 });
-  await writeFile6(join17(fresh2, EXPORT_MARKER), "{}", { mode: 384 });
+  await mkdir10(fresh2, { recursive: true, mode: 448 });
+  await writeFile6(join19(fresh2, EXPORT_MARKER), "{}", { mode: 384 });
   const counts = {};
   let written = 0;
   const put = async (path, text2) => {
     const file = resolve2(fresh2, path);
     if (!file.startsWith(fresh2 + sep)) return;
-    await mkdir8(dirname3(file), { recursive: true, mode: 448 });
+    await mkdir10(dirname3(file), { recursive: true, mode: 448 });
     await writeFile6(file, text2, { mode: 384 });
     written += 1;
   };
@@ -6866,7 +7061,7 @@ async function runnerOnce(dir, allowed, io) {
     prompted.add(record.id);
     if (io.ask && harness2 && await io.ask(`  run ${record.id} with ${harness2} now? [y/N] `)) await execute(dir, reply.handle, harness2, record, io);
   }
-  await writeFile6(join17(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
+  await writeFile6(join19(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
   return reply.due.length;
 }
 
@@ -6968,53 +7163,13 @@ function manyLine({ went, left: left2 }, to, check) {
 }
 
 // src/cli.ts
-import { mkdir as mkdir13, readFile as readFile25 } from "node:fs/promises";
-
-// src/track.ts
-import { mkdir as mkdir9, readFile as readFile19, writeFile as writeFile7 } from "node:fs/promises";
-import { join as join18 } from "node:path";
-var MARKS2 = "track-asked.json";
-var MAX_MARKS = 200;
-var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-function askLine(counts) {
-  const parts = [counts.unplaced ? `${plural(counts.unplaced, "message")} from the person on no request` : "", counts.unlinked ? `${plural(counts.unlinked, "item")} you filed under no request` : ""].filter(Boolean);
-  return `CommonRig: this session has ${parts.join(" and ")}. Call summary to see them, place each message with prompt_place (a request id, new or none) and link items with request_write items, then finish. This asks once.`;
-}
-async function readMarks(dir) {
-  try {
-    const parsed = JSON.parse(await readFile19(join18(dir, MARKS2), "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-async function writeMarks(dir, marks) {
-  const kept = Object.entries(marks).slice(-MAX_MARKS);
-  await mkdir9(dir, { recursive: true });
-  await writeFile7(join18(dir, MARKS2), JSON.stringify(Object.fromEntries(kept)));
-}
-async function handleTrack(mode, input, deps) {
-  const session = conversationId(input);
-  if (!session || !deps.check || mode === "stop" && input.stop_hook_active === true) return null;
-  let counts;
-  try {
-    counts = await deps.check({ client_session: session, ...mode === "end" ? { end: true } : {} });
-  } catch {
-    return null;
-  }
-  if (mode === "end") return null;
-  const total = (Number(counts.unplaced) || 0) + (Number(counts.unlinked) || 0);
-  const marks = await readMarks(deps.dataDir);
-  if (total === 0 || (marks[session] ?? 0) >= total) return null;
-  await writeMarks(deps.dataDir, { ...marks, [session]: total }).catch(() => void 0);
-  return JSON.stringify({ decision: "block", reason: askLine(counts) });
-}
+import { mkdir as mkdir14, readFile as readFile25 } from "node:fs/promises";
 
 // src/sweep.ts
 import { execFile as execFile5, spawn as spawn4 } from "node:child_process";
-import { lstat as lstat4, opendir, readFile as readFile20, realpath as realpath2, rm as rm12, rmdir, unlink, writeFile as writeFile8 } from "node:fs/promises";
+import { lstat as lstat4, opendir, readFile as readFile20, realpath as realpath2, rm as rm12, rmdir, unlink, writeFile as writeFile7 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname2 } from "node:os";
-import { join as join19, relative, resolve as resolve3, sep as sep2 } from "node:path";
+import { join as join20, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
 // ../domain/src/artifacts.ts
 var ARTIFACT_HOST = /^[A-Za-z0-9][\w.-]{0,63}$/;
@@ -7052,24 +7207,24 @@ async function sweepHosts(dir, env = process.env) {
   const from = (list2) => Array.isArray(list2) ? list2.map(String).map((name) => name.trim()).filter(isArtifactHost).slice(0, 8) : [];
   const said2 = from((env.COMMONRIG_HOSTS ?? "").split(","));
   if (said2.length) return said2;
-  const saved = from(await readFile20(join19(dir, SWEEP_HOSTS), "utf8").then((text2) => JSON.parse(text2), () => null));
+  const saved = from(await readFile20(join20(dir, SWEEP_HOSTS), "utf8").then((text2) => JSON.parse(text2), () => null));
   if (saved.length) return saved;
   const own = hostname2().split(".")[0]?.toLowerCase() ?? "";
   return isArtifactHost(own) ? [own] : [];
 }
 async function saveSweepHosts(dir, hosts) {
   const names = hosts.map((name) => name.trim()).filter(isArtifactHost).slice(0, 8);
-  await writeFile8(join19(dir, SWEEP_HOSTS), JSON.stringify(names));
+  await writeFile7(join20(dir, SWEEP_HOSTS), JSON.stringify(names));
   return names;
 }
 async function sweepDue(dir, now) {
-  const state = await readFile20(join19(dir, SWEEP_STATE), "utf8").then((text2) => JSON.parse(text2), () => null);
+  const state = await readFile20(join20(dir, SWEEP_STATE), "utf8").then((text2) => JSON.parse(text2), () => null);
   return !state || typeof state.ran_at !== "number" || now - state.ran_at >= SWEEP_EVERY_MS || state.ran_at > now;
 }
 async function takeSweep(dir, now) {
-  const taken = await withLock(join19(dir, "sweep.lock"), now, async () => {
+  const taken = await withLock(join20(dir, "sweep.lock"), now, async () => {
     if (!await sweepDue(dir, now)) return false;
-    await writeFile8(join19(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
+    await writeFile7(join20(dir, SWEEP_STATE), JSON.stringify({ ran_at: now }));
     return true;
   });
   return taken === true;
@@ -7104,7 +7259,7 @@ async function readTree(root) {
         const name = entry.name.toLowerCase();
         names.add(name);
         if (name === ".git") holds = "holds a git checkout";
-        const path = join19(folder, entry.name);
+        const path = join20(folder, entry.name);
         if (entry.isSymbolicLink()) links.push(path);
         else if (entry.isDirectory()) stack.push(path);
       }
@@ -7247,13 +7402,13 @@ async function runSweep(deps) {
 
 // src/sale-export.ts
 import { createHash as createHash8, createHmac as createHmac5, randomBytes as randomBytes5 } from "node:crypto";
-import { mkdir as mkdir10 } from "node:fs/promises";
-import { join as join22 } from "node:path";
+import { mkdir as mkdir11 } from "node:fs/promises";
+import { join as join23 } from "node:path";
 
 // src/sale-logs.ts
-import { readdir as readdir10, readFile as readFile21, stat as stat9 } from "node:fs/promises";
+import { readdir as readdir10, readFile as readFile21, stat as stat11 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { join as join20 } from "node:path";
+import { join as join21 } from "node:path";
 
 // src/sale-redact.ts
 import { createHmac as createHmac4, randomBytes as randomBytes4 } from "node:crypto";
@@ -7319,17 +7474,17 @@ function bare(text2, at) {
 var PAIR_MAX = 400;
 var PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
 function halved(hay, at, other, step, past) {
-  let open3 = 1;
+  let open4 = 1;
   for (let next = past, read4 = 0; read4 < PAIR_MAX && next >= 0 && next < hay.length && hay[next] !== "\n"; next += step, read4 += 1) {
-    if (hay[next] === hay[at]) open3 += 1;
-    else if (hay[next] === other && (open3 -= 1) === 0) return true;
+    if (hay[next] === hay[at]) open4 += 1;
+    else if (hay[next] === other && (open4 -= 1) === 0) return true;
   }
   return false;
 }
 function emphasised(hay, at, end) {
   const sign = hay[at];
   let next = end;
-  let open3 = 1;
+  let open4 = 1;
   while (next - end < PAIR_MAX && next < hay.length && hay[next] !== "\n") {
     if (hay[next] !== sign) {
       next += 1;
@@ -7338,8 +7493,8 @@ function emphasised(hay, at, end) {
     const blankBefore = /\s/.test(hay[next - 1]);
     while (hay[next] === sign) next += 1;
     const after = hay[next] ?? " ";
-    if (blankBefore && !/\s/.test(after)) open3 += 1;
-    else if (!blankBefore && !/[\p{L}\p{Nd}]/u.test(after) && (open3 -= 1) === 0) return true;
+    if (blankBefore && !/\s/.test(after)) open4 += 1;
+    else if (!blankBefore && !/[\p{L}\p{Nd}]/u.test(after) && (open4 -= 1) === 0) return true;
   }
   return false;
 }
@@ -7351,8 +7506,8 @@ function signed(hay, from, to, start, end) {
     if (sign === "#" || !(sign in PAIRS ? halved(hay, at, PAIRS[sign], 1, end) : emphasised(hay, at, end))) left2 = at;
   }
   for (let at = end; at < to && at - end <= WHOLE_MAX; at += 1) {
-    const open3 = Object.keys(PAIRS).find((one2) => PAIRS[one2] === hay[at]);
-    if (open3 && !halved(hay, at, open3, -1, start - 1)) right = at + 1;
+    const open4 = Object.keys(PAIRS).find((one2) => PAIRS[one2] === hay[at]);
+    if (open4 && !halved(hay, at, open4, -1, start - 1)) right = at + 1;
   }
   return left2 === start && right === end ? null : [left2, right];
 }
@@ -7401,14 +7556,14 @@ function lookalikes(raw) {
     }
   }
   walled.push(hay.slice(at));
-  let open3 = "";
+  let open4 = "";
   let from = 0;
   for (const [start, end] of kept) {
-    open3 += hay.slice(from, start) + "\0".repeat(end - start);
+    open4 += hay.slice(from, start) + "\0".repeat(end - start);
     from = end;
   }
   const dateless = (text2) => text2.replace(DATED, (one2) => "\0".repeat(one2.length));
-  for (const group of dateless(open3 + hay.slice(from)).matchAll(GROUPS)) if (group[0].replace(/\s/g, "").length >= 8) found2.push([group.index, group.index + group[0].length]);
+  for (const group of dateless(open4 + hay.slice(from)).matchAll(GROUPS)) if (group[0].replace(/\s/g, "").length >= 8) found2.push([group.index, group.index + group[0].length]);
   for (const digits of dateless(walled.join("")).matchAll(DIGITS)) if (pinLike(digits[0])) found2.push([digits.index, digits.index + digits[0].length]);
   const apart = [];
   for (const [start, end] of found2.sort((a, b) => a[0] - b[0])) {
@@ -7455,8 +7610,8 @@ var ROW_BACK = 400;
 var ROW_NAME = /\\?"(?:name|key|header|variable|env|parametername)\\?"[ \t]{0,4}:[ \t]{0,4}\\?"([^"\\\r\n]{1,128})\\?"/gi;
 function namedValue(value, hay, start) {
   const back = hay.slice(Math.max(0, start - ROW_BACK), start);
-  const open3 = back.lastIndexOf("{");
-  if (open3 >= 0 && [...back.slice(open3).matchAll(ROW_NAME)].some((found2) => secretKey(found2[1]))) return true;
+  const open4 = back.lastIndexOf("{");
+  if (open4 >= 0 && [...back.slice(open4).matchAll(ROW_NAME)].some((found2) => secretKey(found2[1]))) return true;
   const ahead = hay.slice(start + value.length, start + value.length + ROW_BACK);
   const close = ahead.indexOf("}");
   return close >= 0 && [...ahead.slice(0, close).matchAll(ROW_NAME)].some((found2) => secretKey(found2[1]));
@@ -8122,41 +8277,41 @@ function parseCodexLog(text2, key) {
   }
   return { harness: "codex", lines, dropped, ...folder.out(), ...others ? { others } : {} };
 }
-var claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || join20(homedir4(), ".claude");
-var codexHome = (env = process.env) => env.CODEX_HOME || join20(homedir4(), ".codex");
+var claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || join21(homedir4(), ".claude");
+var codexHome = (env = process.env) => env.CODEX_HOME || join21(homedir4(), ".codex");
 var list = (dir) => readdir10(dir).catch(() => []);
-var isDir = (path) => stat9(path).then((info) => info.isDirectory(), () => false);
+var isDir = (path) => stat11(path).then((info) => info.isDirectory(), () => false);
 var listed2 = (dir) => readdir10(dir).catch((error) => error.code === "ENOENT" ? [] : null);
 var BESIDE = /\.(?:meta|prefix)\.json$/;
 var CALLS_FOLDER = "model-calls";
 var CALLS_FILE = /\.jsonl(?:\.record)?$/;
 async function besideOf(folder) {
   const names = await listed2(folder);
-  const calls = names?.includes(CALLS_FOLDER) ? await listed2(join20(folder, CALLS_FOLDER)) : [];
+  const calls = names?.includes(CALLS_FOLDER) ? await listed2(join21(folder, CALLS_FOLDER)) : [];
   const logs = (names ?? []).filter((name) => name.endsWith(".jsonl"));
-  const beside = [...(names ?? []).filter((name) => BESIDE.test(name)), ...(calls ?? []).filter((name) => CALLS_FILE.test(name)).map((name) => join20(CALLS_FOLDER, name))];
+  const beside = [...(names ?? []).filter((name) => BESIDE.test(name)), ...(calls ?? []).filter((name) => CALLS_FILE.test(name)).map((name) => join21(CALLS_FOLDER, name))];
   const known = names !== null && calls !== null && names.every((name) => name === CALLS_FOLDER || name.endsWith(".jsonl") || BESIDE.test(name)) && calls.every((name) => CALLS_FILE.test(name));
-  return { subagents: logs.length, subagentPaths: logs.map((name) => join20(folder, name)), ...beside.length ? { besidePaths: beside.map((name) => join20(folder, name)) } : {}, ...known ? {} : { besideUnknown: true } };
+  return { subagents: logs.length, subagentPaths: logs.map((name) => join21(folder, name)), ...beside.length ? { besidePaths: beside.map((name) => join21(folder, name)) } : {}, ...known ? {} : { besideUnknown: true } };
 }
 async function indexLogs(claude, codex) {
   const found2 = /* @__PURE__ */ new Map();
-  const projects = join20(claude, "projects");
+  const projects = join21(claude, "projects");
   for (const slug of await list(projects)) {
-    for (const name of await list(join20(projects, slug))) {
+    for (const name of await list(join21(projects, slug))) {
       if (!name.endsWith(".jsonl")) continue;
       const id = name.slice(0, -6);
-      found2.set(id, { harness: "claude-code", path: join20(projects, slug, name), ...await besideOf(join20(projects, slug, id, "subagents")), ...found2.has(id) ? { twice: true } : {} });
+      found2.set(id, { harness: "claude-code", path: join21(projects, slug, name), ...await besideOf(join21(projects, slug, id, "subagents")), ...found2.has(id) ? { twice: true } : {} });
     }
   }
-  const sessions = join20(codex, "sessions");
+  const sessions = join21(codex, "sessions");
   for (const year of await list(sessions)) {
-    for (const month of await list(join20(sessions, year))) {
-      for (const day of await list(join20(sessions, year, month))) {
-        const folder = join20(sessions, year, month, day);
+    for (const month of await list(join21(sessions, year))) {
+      for (const day of await list(join21(sessions, year, month))) {
+        const folder = join21(sessions, year, month, day);
         if (!await isDir(folder)) continue;
         for (const name of await list(folder)) {
           const id = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1];
-          if (id) found2.set(id, { harness: "codex", path: join20(folder, name), subagents: 0, ...found2.has(id) ? { twice: true } : {} });
+          if (id) found2.set(id, { harness: "codex", path: join21(folder, name), subagents: 0, ...found2.has(id) ? { twice: true } : {} });
         }
       }
     }
@@ -8591,7 +8746,7 @@ function lineNames(line, of) {
 
 // src/sale-reach.ts
 import { readFile as readFile22 } from "node:fs/promises";
-import { join as join21 } from "node:path";
+import { join as join22 } from "node:path";
 var REACHED = "a tool call reached another workspace";
 var UNPLACED = "a CommonRig call this export cannot place";
 var PLUGIN_SERVER = "plugin_commonrig_commonrig";
@@ -9025,7 +9180,7 @@ async function harnessServers(paths, cwd) {
       return error.code === "ENOENT";
     }
   };
-  const json = [...paths.claudeJson, ...cwd ? [join21(cwd, ".mcp.json")] : []];
+  const json = [...paths.claudeJson, ...cwd ? [join22(cwd, ".mcp.json")] : []];
   const ok = await Promise.all([...json.map((path) => read4(path, jsonServers)), ...paths.codexToml.map((path) => read4(path, tomlServers))]);
   return ok.every(Boolean) ? servers : null;
 }
@@ -9408,25 +9563,25 @@ async function runSale(options, deps) {
   }
   const summary = { found: outcomes.length, exported, previewed, dropped, messages: messages2 };
   if (dryRun) {
-    const folder2 = join22(deps.dataDir, "sale-staging", runId);
-    await mkdir10(folder2, { recursive: true, mode: 448 });
+    const folder2 = join23(deps.dataDir, "sale-staging", runId);
+    await mkdir11(folder2, { recursive: true, mode: 448 });
     const entries = outcomes.map(reportEntry);
-    await writeAtomic(join22(folder2, "report.json"), `${JSON.stringify({ run_id: runId, dry_run: true, workspace: options.workspace ?? null, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: entries }, null, 2)}
+    await writeAtomic(join23(folder2, "report.json"), `${JSON.stringify({ run_id: runId, dry_run: true, workspace: options.workspace ?? null, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: entries }, null, 2)}
 `);
-    await writeAtomic(join22(folder2, "report.md"), reportMarkdown(runId, summary, entries, gate.ownedReplies));
+    await writeAtomic(join23(folder2, "report.md"), reportMarkdown(runId, summary, entries, gate.ownedReplies));
     return { runId, folder: folder2, dryRun, ownedReplies: gate.ownedReplies, ...summary };
   }
-  const folder = join22(options.out ?? join22(deps.dataDir, "sale-out"), runId);
-  await mkdir10(join22(folder, "sessions"), { recursive: true, mode: 448 });
+  const folder = join23(options.out ?? join23(deps.dataDir, "sale-out"), runId);
+  await mkdir11(join23(folder, "sessions"), { recursive: true, mode: 448 });
   const manifest = [];
   for (const one2 of outcomes) {
     if (one2.n === void 0 || !one2.output || one2.state !== "sellable") continue;
     const [linesFile] = filesOf(one2.n);
     const lines = one2.output.lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
-    await writeAtomic(join22(folder, linesFile), lines);
+    await writeAtomic(join23(folder, linesFile), lines);
     manifest.push({ n: one2.n, project: one2.output.project, state: one2.state, kept: one2.kept, left_out: one2.dropped, redactions: one2.redactions, sha256: { [linesFile]: sha256(lines) } });
   }
-  await writeAtomic(join22(folder, "manifest.json"), `${JSON.stringify({ run_id: runId, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: manifest }, null, 2)}
+  await writeAtomic(join23(folder, "manifest.json"), `${JSON.stringify({ run_id: runId, rule_versions: { capture: RULE_VERSION, sale: SALE_RULE_VERSION }, notice: EXPORT_NOTICE, masked_kinds: SECRET_KINDS, owned_replies: gate.ownedReplies, ...summary, messages_left_out_percent: shareOut(messages2), sessions: manifest }, null, 2)}
 `);
   return { runId, folder, dryRun, ownedReplies: gate.ownedReplies, ...summary };
 }
@@ -9443,8 +9598,8 @@ ${EXPORT_NOTICE}`;
 var RELEASE_KEYS = ["MCowBQYDK2VwAyEAi8y0ShXULz6qfSv9l7mpyj8fZqgZO1b00YJwYg6Yozc="];
 
 // src/where.ts
-import { mkdir as mkdir11, readFile as readFile23, realpath as realpath3, rm as rm13, writeFile as writeFile9 } from "node:fs/promises";
-import { basename as basename3, dirname as dirname4, join as join23, resolve as resolve4 } from "node:path";
+import { mkdir as mkdir12, readFile as readFile23, realpath as realpath3, rm as rm13, writeFile as writeFile8 } from "node:fs/promises";
+import { basename as basename3, dirname as dirname4, join as join24, resolve as resolve4 } from "node:path";
 
 // src/release.ts
 import { createHash as createHash9, createPublicKey, verify } from "node:crypto";
@@ -9489,7 +9644,7 @@ async function launcherProblem(launcher, keys) {
   if (!launcher) return "no launcher path";
   if (keys.length === 0) return "not a signed release: no release key pinned";
   const here = dirname4(launcher);
-  const manifestText = (await read3(join23(here, "release.json")))?.toString("utf8") ?? null;
+  const manifestText = (await read3(join24(here, "release.json")))?.toString("utf8") ?? null;
   let bundle = null;
   let files = {};
   try {
@@ -9498,7 +9653,7 @@ async function launcherProblem(launcher, keys) {
     if (parsed?.files && typeof parsed.files === "object") files = parsed.files;
   } catch {
   }
-  const check = checkRelease(keys, manifestText, bundle ? await read3(join23(here, bundle)) : null, (await read3(join23(here, "release.sig")))?.toString("utf8") ?? null);
+  const check = checkRelease(keys, manifestText, bundle ? await read3(join24(here, bundle)) : null, (await read3(join24(here, "release.sig")))?.toString("utf8") ?? null);
   if (!check.ok) return `not a signed release: ${check.reason}`;
   const name = basename3(launcher);
   if (name === check.manifest.bundle || typeof files[name] !== "string") return "not run through a release launcher";
@@ -9516,22 +9671,22 @@ async function noteWhere(args) {
   const problem = await launcherProblem(launcher, args.keys);
   const why = problem ?? ((await readCredentials(args.data))?.refresh_token ? null : `not signed in here (${args.data})`);
   if (why) {
-    await mkdir11(args.data, { recursive: true }).then(() => writeFile9(join23(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
+    await mkdir12(args.data, { recursive: true }).then(() => writeFile8(join24(args.data, WHERE_KEPT_FILE), JSON.stringify({ at: new Date(args.now).toISOString(), why }))).catch(() => void 0);
     return { wrote: false, why };
   }
   const text2 = JSON.stringify({ path: launcher, data: args.data });
-  const file = join23(args.home, WHERE_FILE);
+  const file = join24(args.home, WHERE_FILE);
   if (await readFile23(file, "utf8").catch(() => null) !== text2) {
-    await mkdir11(args.home, { recursive: true });
+    await mkdir12(args.home, { recursive: true });
     await writeAtomic(file, text2);
   }
-  await rm13(join23(args.data, WHERE_KEPT_FILE), { force: true }).catch(() => void 0);
+  await rm13(join24(args.data, WHERE_KEPT_FILE), { force: true }).catch(() => void 0);
   return { wrote: true };
 }
 async function whereStatus(home, data) {
   let named;
   try {
-    named = JSON.parse(await readFile23(join23(home, WHERE_FILE), "utf8")).data;
+    named = JSON.parse(await readFile23(join24(home, WHERE_FILE), "utf8")).data;
   } catch {
     return { helper_json: "missing", kept_why: await keptWhy(data) };
   }
@@ -9541,7 +9696,7 @@ async function whereStatus(home, data) {
 }
 async function keptWhy(data) {
   try {
-    const value = JSON.parse(await readFile23(join23(data, WHERE_KEPT_FILE), "utf8")).why;
+    const value = JSON.parse(await readFile23(join24(data, WHERE_KEPT_FILE), "utf8")).why;
     return typeof value === "string" ? value : null;
   } catch {
     return null;
@@ -9550,8 +9705,8 @@ async function keptWhy(data) {
 
 // src/data-dir.ts
 import { existsSync } from "node:fs";
-import { mkdir as mkdir12, readFile as readFile24 } from "node:fs/promises";
-import { basename as basename4, dirname as dirname5, join as join24, resolve as resolve5, sep as sep3 } from "node:path";
+import { mkdir as mkdir13, readFile as readFile24 } from "node:fs/promises";
+import { basename as basename4, dirname as dirname5, join as join25, resolve as resolve5, sep as sep3 } from "node:path";
 var PLUGIN_DATA_NAME = "commonrig-commonrig";
 function launcherDataDir(launcher) {
   if (!launcher) return null;
@@ -9562,14 +9717,14 @@ function launcherDataDir(launcher) {
   const plugin = parts[n - 4];
   if (!/^[\w.-]+$/.test(marketplace) || !/^[\w.-]+$/.test(plugin)) return null;
   const id = `${plugin}@${marketplace}`.replace(/[^A-Za-z0-9_-]/g, "-");
-  return join24(parts.slice(0, n - 7).join(sep3) || sep3, "plugins", "data", id);
+  return join25(parts.slice(0, n - 7).join(sep3) || sep3, "plugins", "data", id);
 }
 function legacyLauncherDataDir(launcher) {
   const current = launcherDataDir(launcher);
   if (!current) return null;
   const parts = resolve5(launcher).split(/[\\/]/);
   const n = parts.length;
-  const old = join24(dirname5(current), `${parts[n - 4]}-${parts[n - 5]}`);
+  const old = join25(dirname5(current), `${parts[n - 4]}-${parts[n - 5]}`);
   return old === current ? null : old;
 }
 function findDataDir(args) {
@@ -9582,10 +9737,10 @@ function findDataDir(args) {
     const dir = legacy && !exists(fromLauncher) && exists(legacy) ? legacy : fromLauncher;
     return { dir, from: "launcher" };
   }
-  const config = args.env.CLAUDE_CONFIG_DIR || join24(args.home, ".claude");
-  const profile = join24(config, "plugins", "data", PLUGIN_DATA_NAME);
+  const config = args.env.CLAUDE_CONFIG_DIR || join25(args.home, ".claude");
+  const profile = join25(config, "plugins", "data", PLUGIN_DATA_NAME);
   if (exists(profile)) return { dir: profile, from: "config" };
-  return { dir: join24(args.home, ".commonrig"), from: "home" };
+  return { dir: join25(args.home, ".commonrig"), from: "home" };
 }
 var SAID = {
   env: "from CLAUDE_PLUGIN_DATA",
@@ -9629,9 +9784,9 @@ var isLauncher2 = (launcher) => basename4(launcher) === "helper.mjs";
 async function writeShim(dir, launcher) {
   if (!isLauncher2(launcher)) return false;
   const text2 = shimText(launcher);
-  const file = join24(dir, SHIM_FILE);
+  const file = join25(dir, SHIM_FILE);
   if (await readFile24(file, "utf8").catch(() => null) === text2) return false;
-  await mkdir12(dir, { recursive: true });
+  await mkdir13(dir, { recursive: true });
   await writeAtomic(file, text2);
   return true;
 }
@@ -9664,7 +9819,7 @@ async function pastedLine() {
   for await (const line of lines) if (line.trim()) return line;
   return null;
 }
-var laneDir = () => process.env.COMMONRIG_LANE_DIR || join25(homedir5(), ".commonrig-lane");
+var laneDir = () => process.env.COMMONRIG_LANE_DIR || join26(homedir5(), ".commonrig-lane");
 function machineAsks(primary, args, runnerExtra = {}) {
   const wants = (kind) => kind === primary || args.includes(`--${kind}`) || args.includes("--all");
   const asks = [];
@@ -9736,7 +9891,7 @@ ${authorizeUrl}`);
 }
 async function runRaise(flags2) {
   const dir = intakeDir();
-  await mkdir13(dir, { recursive: true, mode: 448 });
+  await mkdir14(dir, { recursive: true, mode: 448 });
   const [action, ...rest] = flags2;
   if (action === "connect") {
     const noBrowser = rest.includes("--no-browser");
@@ -9807,7 +9962,7 @@ ${args}`);
 var RUNNER_USAGE = "usage: helper runner --once|--loop [--execute claude|codex|opencode|custom] | runner connect <url> [--project <p>] [--flagged] [--harness claude|codex|opencode|custom] [--no-browser] [--loopback] | runner disconnect";
 async function runRunner(flags2) {
   const dir = runnerDir();
-  await mkdir13(dir, { recursive: true, mode: 448 });
+  await mkdir14(dir, { recursive: true, mode: 448 });
   const [action, ...rest] = flags2;
   const value = (list2, name) => flagValues(list2, name).at(-1);
   if (action === "connect") {
@@ -9883,21 +10038,38 @@ async function readStdin() {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-var noteWhere2 = () => noteWhere({ home: join25(homedir5(), ".commonrig"), launcher: process.argv[1] ?? "", data: dataDir(), keys: RELEASE_KEYS, now: Date.now() });
-async function runTrack(mode) {
+var noteWhere2 = () => noteWhere({ home: join26(homedir5(), ".commonrig"), launcher: process.argv[1] ?? "", data: dataDir(), keys: RELEASE_KEYS, now: Date.now() });
+async function unattended(session) {
+  if (inheritsSdk(process.env)) return true;
+  const limit = new Promise((resolve6) => {
+    setTimeout(resolve6, 2e3, null).unref();
+  });
+  const found2 = await Promise.race([realSource(session).catch(() => null), limit]);
+  return !found2?.read || found2.source !== "person";
+}
+async function runTrack(mode, plugin, handed) {
   try {
-    const input = JSON.parse(await readStdin());
+    const input = JSON.parse(handed ?? await readStdin());
     const dir = dataDir();
+    if (plugin && mode === "end" && handed === void 0) {
+      const { session_id, conversation_id, thread_id, cwd } = input;
+      runDetached(dir, "track-end", { env: { ...process.env, COMMONRIG_TRACK_END: JSON.stringify({ session_id, conversation_id, thread_id, cwd }) } });
+      return;
+    }
     const held = await readCredentials(dir);
     const check = held?.refresh_token ? async (args) => {
       const dest = await sessionDest(dir, args.client_session, Date.now());
       return JSON.parse(await mcpCall({ url: held.url, getToken: () => tokenOf(dir, held, Date.now()), onUnauthorized: () => dropAccessToken(dir), timeoutMs: TRACK_TIMEOUT_MS }, "prompt_check", dest ? { ...args, in_workspace: dest } : args));
     } : null;
-    const out = await handleTrack(mode, input, { dataDir: dir, check });
-    if (out) process.stdout.write(out);
+    const paused = async () => {
+      const keys = await repoKeys(typeof input.cwd === "string" ? input.cwd : process.cwd(), await installKey(dir));
+      return isPaused(dir, keys.candidates, Date.now());
+    };
+    const out = await handleTrack(mode, input, { dataDir: dir, check, paused, lastPrompt: (session) => lastPrompt(dir, session), plugin: plugin ? { configDir: claudeHome(), unattended: () => unattended(conversationId(input) ?? "") } : void 0 });
+    if (out) await new Promise((done) => process.stdout.write(out, done));
   } catch {
-    process.exitCode = 0;
   }
+  process.exit(0);
 }
 async function runArtifacts(flags2) {
   const at = flags2.indexOf("--session");
@@ -10040,7 +10212,7 @@ async function runNeverSend(dir, args) {
   } else if (change2) {
     console.log(`never-send: ${read4.words.length} on the list${action === "add" ? ", kept on this machine only" : ""}`);
   } else if (action === "list") {
-    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, file: join25(dir, "never-send.json") }));
+    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, file: join26(dir, "never-send.json") }));
   } else {
     console.log('usage: helper never-send add <word or "a phrase"...> | remove <word...> | mode drop|mask | list');
     process.exitCode = 2;
@@ -10058,7 +10230,7 @@ async function runNames(dir, flags2) {
     if (!kept) return;
     const live = await transport(dir);
     if (live) await flush(dir, live, Date.now(), true).catch(() => void 0);
-    console.log(`${action === "add" ? "added" : "removed"}. ${kept.length} private name${kept.length === 1 ? "" : "s"} on this machine, in ${join25(dir, NAMES_FILE)}`);
+    console.log(`${action === "add" ? "added" : "removed"}. ${kept.length} private name${kept.length === 1 ? "" : "s"} on this machine, in ${join26(dir, NAMES_FILE)}`);
   } else if (action === "check" && name) {
     const texts = await readFile25(name, "utf8").then((raw) => JSON.parse(raw.replace(/^﻿/, ""))).catch(() => null);
     if (!Array.isArray(texts)) {
@@ -10096,7 +10268,7 @@ async function runQuota(flags2) {
       process.exitCode = 2;
       return;
     }
-    const setting = await statuslineFor(join25(dir, SHIM_FILE), () => writeShim(dir, launcher));
+    const setting = await statuslineFor(join26(dir, SHIM_FILE), () => writeShim(dir, launcher));
     if (setting === null) {
       console.log(`the data folder ${dir} holds a ' (or a curly quote) as well as a $, a backtick or a curly double quote, which no status line command quotes alike for Git Bash and PowerShell: set CLAUDE_PLUGIN_DATA to a plainer folder, or write the statusLine setting by hand`);
       process.exitCode = 2;
@@ -10211,6 +10383,11 @@ async function runCommand2(command2, flags2) {
   if (command2 === "pause" || command2 === "resume") {
     await setPause(dir, command2 === "pause", repo && (command2 === "pause" ? repo.pin : repo.candidates));
     console.log(`capture ${command2 === "pause" ? "paused" : "resumed"} for ${repo ? "this repo" : "this machine"}`);
+  } else if (command2 === "nudge") {
+    const action = flags2[0]?.trim() || "status";
+    if (flags2.length <= 1 && (action === "on" || action === "off" || action === "status")) return console.log(await nudge(dir, action));
+    console.log("usage: helper nudge on|off|status");
+    process.exitCode = 2;
   } else if (command2 === "never-send") {
     await runNeverSend(dir, flags2);
   } else if (command2 === "connect") {
@@ -10224,7 +10401,7 @@ async function runCommand2(command2, flags2) {
     const neverSend = list2 === "unreadable" ? "unreadable: holding everything back" : { mode: list2.mode, words: list2.words.length };
     const route = await readRoute(dir);
     const routing = route ? { here: route.here, reaches: route.places.filter((place) => place.reached).map((place) => place.name), folder_rules: route.folders.length, read_min_ago: Math.round((Date.now() - route.at) / 6e4) } : await readRepos(dir).then(() => false, () => true) ? "held: repos.json in the data folder is damaged. Read what is held with place show, then delete it and repos.json.bak to route again" : "not read yet";
-    console.log(JSON.stringify({ signed_in: Boolean(await transport(dir)), pause: await pauseState(dir, Date.now()), never_send: neverSend, spool: await spoolStatus(dir), routing, data_from: dataFound().from, ...await whereStatus(join25(homedir5(), ".commonrig"), dir) }));
+    console.log(JSON.stringify({ signed_in: Boolean(await transport(dir)), pause: await pauseState(dir, Date.now()), never_send: neverSend, spool: await spoolStatus(dir), routing, data_from: dataFound().from, ...await whereStatus(join26(homedir5(), ".commonrig"), dir) }));
   } else if (command2 === "place") {
     await runPlace(dir, flags2);
   } else if (command2 === "names") {
@@ -10253,7 +10430,7 @@ async function runCommand2(command2, flags2) {
       return;
     }
     const call = (args) => mcpCall({ url: held.url, getToken: () => tokenOf(dir, held, Date.now()), onUnauthorized: () => dropAccessToken(dir), timeoutMs: ARTIFACTS_TIMEOUT_MS * 3 }, "sale_sessions", args);
-    const config = { claudeJson: [.../* @__PURE__ */ new Set([join25(homedir5(), ".claude.json"), join25(claudeHome(), ".claude.json")])], codexToml: [join25(codexHome(), "config.toml")] };
+    const config = { claudeJson: [.../* @__PURE__ */ new Set([join26(homedir5(), ".claude.json"), join26(claudeHome(), ".claude.json")])], codexToml: [join26(codexHome(), "config.toml")] };
     const servers = (cwd) => harnessServers(config, cwd);
     console.log(saleLine(await runSale(options, { dataDir: dir, installKey: key, call, logs: () => indexLogs(claudeHome(), codexHome()), now: Date.now, ownUrl: held.url, servers })));
   } else if (command2 === "put") {
@@ -10267,7 +10444,7 @@ async function runCommand2(command2, flags2) {
     if (route) await refileHeld(deps, key).catch(() => void 0);
     console.log(live ? JSON.stringify(await flush(dir, live, Date.now(), { route })) : "not signed in: rows stay in the spool");
   } else {
-    console.log("usage: helper hook | connect <url> [--no-browser] | disconnect | pause [--repo] | resume [--repo] | never-send add|remove|mode|list | names [add|remove <name>] | status | quota [--now] | quota --line | statusline | flush | artifacts [--session <id>] [--retired] [--open] [--due-after <n>] | sweep [--now] [--dry-run] [--hosts a,b] | clean-harness [--apply] | decide --preset <name> --state-file <input.json> [--caller <label>] [--runner] | connect <url> --decisions | put <file> <upload link> | sale export [--workspace <slug|url>] [--project <id>] [--session <id>]... [--out <dir>] [--dry-run] [--preview-work] [--limit <sessions>] [--hold-owned] | raise --title <words> [--kind] [--project] [--fingerprint] | raise connect <url> | runner --once|--loop [--execute claude|codex|opencode|custom] | runner connect <url>");
+    console.log("usage: helper hook | connect <url> [--no-browser] | disconnect | pause [--repo] | resume [--repo] | nudge on|off|status | never-send add|remove|mode|list | names [add|remove <name>] | status | quota [--now] | quota --line | statusline | flush | artifacts [--session <id>] [--retired] [--open] [--due-after <n>] | sweep [--now] [--dry-run] [--hosts a,b] | clean-harness [--apply] | decide --preset <name> --state-file <input.json> [--caller <label>] [--runner] | connect <url> --decisions | put <file> <upload link> | sale export [--workspace <slug|url>] [--project <id>] [--session <id>]... [--out <dir>] [--dry-run] [--preview-work] [--limit <sessions>] [--hold-owned] | raise --title <words> [--kind] [--project] [--fingerprint] | raise connect <url> | runner --once|--loop [--execute claude|codex|opencode|custom] | runner connect <url>");
     process.exitCode = 2;
   }
 }
@@ -10275,7 +10452,8 @@ var [command, ...flags] = process.argv.slice(2);
 if (command === "statusline") await runStatusline();
 else if (command === "hook" && flags.includes("--codex")) await runCodexHook(flags);
 else if (command === "hook") await runHook(flags);
-else if (command === "track") await runTrack(flags[0] === "end" ? "end" : "stop");
+else if (command === "track") await runTrack(flags[0] === "end" ? "end" : "stop", flags.includes("--plugin"));
+else if (command === "track-end") await runTrack("end", true, process.env.COMMONRIG_TRACK_END ?? "");
 else if (command === "runner") {
   await runRunner(flags).catch((error) => {
     console.log(`could not finish: ${error instanceof Error ? error.message : "unknown error"}`);
