@@ -2,15 +2,15 @@
 import { spawn } from "node:child_process";
 import { mkdir as mkdir2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/auth.ts
-import { createHash as createHash2, randomBytes } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, readFile as readFile4, rm as rm4 } from "node:fs/promises";
+import { mkdir, readFile as readFile4, rm as rm4, stat as stat3 } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // src/lock.ts
 import { randomUUID } from "node:crypto";
@@ -94,6 +94,7 @@ async function withLock(path, now, fn, waitMs = WAIT_MS, { staleMs = STALE_MS, p
 // src/pause.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { readdir as readdir2, readFile as readFile3, rename as rename3, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
+import { basename, dirname, join as join2 } from "node:path";
 
 // src/spool.ts
 import { createHash, randomUUID as randomUUID2 } from "node:crypto";
@@ -1384,9 +1385,6 @@ var QUALIFIED_BODY = "([a-z0-9][a-z0-9-]{0,63}):((?!ses-)[a-z]{3}-[1-9]\\d{0,14}
 var QUALIFIED_ID = new RegExp(`^${QUALIFIED_BODY}$`, "i");
 var QUALIFIED_IN_TEXT = new RegExp(`(?<![a-z0-9-])${QUALIFIED_BODY}(?![a-z0-9])`, "gi");
 
-// src/never-send.ts
-var LETTER = new RegExp("[\\u1100-\\u115f][\\u1160-\\u11a7][\\u11a8-\\u11ff]?|[\\uac00-\\ud7a3][\\u11a8-\\u11ff]|\\P{M}\\p{M}*|\\p{M}+", "gu");
-
 // src/instructions-cache.ts
 var HOOK_ROOM = 9900;
 var SESSION_ROOM = 760;
@@ -1402,6 +1400,12 @@ ${text}
 [/instructions]`;
 var PART_ROOM = HOOK_ROOM - SESSION_ROOM - (leadText("2026-01-01", "x".repeat(PATH_ROOM)).length + 1) - (labelText(PARTS2, PARTS2).length + 1) - fenced("").length;
 var CONTEXT_ROOM = PARTS2 * PART_ROOM;
+
+// src/never-send.ts
+import { randomBytes } from "node:crypto";
+var NUMBER = `\\u0000number-${randomBytes(12).toString("hex")}:`;
+var NUMBER_WRITTEN = new RegExp(`"${NUMBER.replace("\\", "\\\\")}([^"]*)"`, "g");
+var LETTER = new RegExp("[\\u1100-\\u115f][\\u1160-\\u11a7][\\u11a8-\\u11ff]?|[\\uac00-\\ud7a3][\\u11a8-\\u11ff]|\\P{M}\\p{M}*|\\p{M}+", "gu");
 
 // src/route.ts
 var ROUTE_FRESH_MS = 2 * 6e4;
@@ -1491,6 +1495,18 @@ async function writeAtomic(file, text, allowed) {
     if (!written) await rm3(temp, { force: true });
   }
 }
+var TEMP_TAIL = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+async function dropUnfinished(file) {
+  const lead = `${basename(file)}.`;
+  try {
+    for (const name of await readdir2(dirname(file))) {
+      if (name.startsWith(lead) && TEMP_TAIL.test(name.slice(lead.length))) await rm3(join2(dirname(file), name), { force: true, maxRetries: 5, retryDelay: 20 });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 var FOLDED_KEEP_MS = 10 * 6e4;
 var BAD_AFTER_MS = 7 * 864e5;
 
@@ -1502,12 +1518,13 @@ var SIGN_IN_MS = 5 * 6e4;
 var EXPIRY_MARGIN_MS = 6e4;
 var b64url = (bytes) => bytes.toString("base64url");
 async function readCredentials(dir) {
-  const parsed = await readFile4(join2(dir, FILE), "utf8").then((text) => JSON.parse(text)).catch(() => null);
+  const parsed = await readFile4(join3(dir, FILE), "utf8").then((text) => JSON.parse(text)).catch(() => null);
   return parsed && typeof parsed.url === "string" ? parsed : null;
 }
-var save = (dir, credentials) => writeAtomic(join2(dir, FILE), JSON.stringify(credentials));
-async function saveSignIn(dir, credentials) {
-  if (!await withLock(join2(dir, LOCK2), Date.now(), () => save(dir, credentials).then(() => true), void 0, { patienceMs: 15e3 })) await save(dir, credentials);
+var save = (dir, credentials) => writeAtomic(join3(dir, FILE), JSON.stringify(credentials));
+async function saveSignIn(dir, made) {
+  const credentials = { ...made, since: Date.now() };
+  if (!await withLock(join3(dir, LOCK2), Date.now(), () => save(dir, credentials).then(() => true), void 0, { patienceMs: 15e3 })) await save(dir, credentials);
 }
 var plainFailure = (error, url) => {
   const name = error?.name;
@@ -1522,18 +1539,28 @@ var reach = (fetcher, url, init) => fetcher(url, init).catch((error) => {
 });
 var form = (fetcher, url, body) => reach(fetcher, url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(1e4), headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(body) });
 var removeCredentials = async (dir) => {
-  await withLock(join2(dir, LOCK2), Date.now(), () => rm4(join2(dir, FILE), { force: true }));
+  const path = join3(dir, FILE);
+  const off = () => rm4(path, { force: true, maxRetries: 5, retryDelay: 50 });
+  const gone = async () => {
+    await off();
+    if (!await dropUnfinished(path)) throw new Error(`a sign-in half written in ${dir} could not be removed. Try again`);
+    await off();
+    return true;
+  };
+  if (!await withLock(join3(dir, LOCK2), Date.now(), gone, void 0, { patienceMs: 15e3 })) await gone();
+  const left = await stat3(path).then(() => true, (error) => error.code !== "ENOENT");
+  if (left) throw new Error(`the sign-in in ${dir} could not be removed: delete ${FILE} there by hand`);
 };
+var saveOver = (dir, next, owns) => writeAtomic(join3(dir, FILE), JSON.stringify(next), async () => await owns() && (await readCredentials(dir))?.client_id === next.client_id);
 async function accessToken(dir, now, fetcher = fetch) {
   const fresh = (credentials) => credentials?.access_token && credentials.expires_at - EXPIRY_MARGIN_MS > now ? credentials.access_token : null;
   const held = await readCredentials(dir);
   if (!held?.refresh_token) return fresh(held);
   const valid = fresh(held);
   if (valid) return valid;
-  return withLock(join2(dir, LOCK2), now, async (owns) => {
+  return withLock(join3(dir, LOCK2), now, async (owns) => {
     const saveRefresh = async (next) => {
-      const stands = async () => await owns() && (await readCredentials(dir))?.client_id === next.client_id;
-      const written = await writeAtomic(join2(dir, FILE), JSON.stringify(next), stands);
+      const written = await saveOver(dir, next, owns);
       if (!written) await recordDrop(dir, "auth_busy").catch(() => void 0);
       return written;
     };
@@ -1554,9 +1581,9 @@ async function accessToken(dir, now, fetcher = fetch) {
   });
 }
 async function dropAccessToken(dir) {
-  await withLock(join2(dir, LOCK2), Date.now(), async () => {
+  await withLock(join3(dir, LOCK2), Date.now(), async (owns) => {
     const held = await readCredentials(dir);
-    if (held) await save(dir, { ...held, access_token: null, expires_at: 0 });
+    if (held) await saveOver(dir, { ...held, access_token: null, expires_at: 0 }, owns);
   });
 }
 var getJson = async (fetcher, url) => {
@@ -1612,7 +1639,7 @@ async function connect(options) {
   const now = options.now ?? Date.now;
   const scope = options.scope ?? SCOPE;
   const endpoints = await discover(fetcher, options.url);
-  const state = b64url(randomBytes(16));
+  const state = b64url(randomBytes2(16));
   const { server, port, callback } = await listen(state);
   try {
     const redirect = `http://127.0.0.1:${port}/callback`;
@@ -1625,7 +1652,7 @@ async function connect(options) {
     });
     if (!registered.ok) throw new Error(`could not register: ${registered.status}`);
     const { client_id: clientId } = await registered.json();
-    const verifier = b64url(randomBytes(32));
+    const verifier = b64url(randomBytes2(32));
     const query = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -1684,8 +1711,8 @@ async function connectDevice(options) {
     });
     if (!registered.ok) throw new Error(`could not register: ${registered.status}`);
     const { client_id: clientId } = await registered.json();
-    const verifier = b64url(randomBytes(32));
-    const state = b64url(randomBytes(16));
+    const verifier = b64url(randomBytes2(32));
+    const state = b64url(randomBytes2(16));
     const query = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -1846,8 +1873,8 @@ async function inHookScope(cwd, roots, lookup = gitTop) {
 var flagValues = (flags2, name) => flags2.flatMap((flag, index) => flag === name && flags2[index + 1] ? [flags2[index + 1]] : []);
 
 // src/guard.ts
-import { appendFile as appendFile2, readFile as readFile5, rename as rename4, rm as rm5, stat as stat3, writeFile as writeFile4 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { appendFile as appendFile2, readFile as readFile5, rename as rename4, rm as rm5, stat as stat4, writeFile as writeFile4 } from "node:fs/promises";
+import { join as join4 } from "node:path";
 var COPY = "rules.json";
 var STRICT = "strict";
 var OFF = "off";
@@ -1875,7 +1902,7 @@ var readRetried = (file) => readFile5(file, "utf8").catch(async (error) => {
 });
 async function readCopy(dir) {
   try {
-    const parsed = JSON.parse(await readRetried(join3(dir, COPY)));
+    const parsed = JSON.parse(await readRetried(join4(dir, COPY)));
     const rules = cleanRules(parsed);
     return rules && typeof parsed.at === "number" ? { at: parsed.at, rules } : null;
   } catch {
@@ -1883,12 +1910,12 @@ async function readCopy(dir) {
   }
 }
 async function saveCopy(dir, rules, at) {
-  await writeAtomic(join3(dir, COPY), JSON.stringify({ at, rules }));
-  if (rules.some((rule2) => rule2.strict && rule2.mode === "on")) await writeAtomic(join3(dir, STRICT), "1");
-  else await rm5(join3(dir, STRICT), { force: true });
+  await writeAtomic(join4(dir, COPY), JSON.stringify({ at, rules }));
+  if (rules.some((rule2) => rule2.strict && rule2.mode === "on")) await writeAtomic(join4(dir, STRICT), "1");
+  else await rm5(join4(dir, STRICT), { force: true });
 }
-var switchedOff = (dir) => stat3(join3(dir, OFF)).then(() => true, () => false);
-var setOff = (dir, off) => off ? writeFile4(join3(dir, OFF), "1", { mode: 384 }) : rm5(join3(dir, OFF), { force: true });
+var switchedOff = (dir) => stat4(join4(dir, OFF)).then(() => true, () => false);
+var setOff = (dir, off) => off ? writeFile4(join4(dir, OFF), "1", { mode: 384 }) : rm5(join4(dir, OFF), { force: true });
 var callOf = (input) => {
   const args = input.tool_input ?? {};
   const path = args.file_path ?? args.notebook_path;
@@ -1922,14 +1949,14 @@ function judgeParsed(rules, tool, call) {
 }
 async function logEvents(dir, events) {
   if (!events.length) return;
-  const size = await stat3(join3(dir, EVENTS)).then((info) => info.size, () => 0);
-  if (size < MAX_EVENTS_BYTES) await appendFile2(join3(dir, EVENTS), `${events.map((row) => JSON.stringify(row)).join("\n")}
+  const size = await stat4(join4(dir, EVENTS)).then((info) => info.size, () => 0);
+  if (size < MAX_EVENTS_BYTES) await appendFile2(join4(dir, EVENTS), `${events.map((row) => JSON.stringify(row)).join("\n")}
 `, { mode: 384 });
 }
 var goodEvent = (row) => GUARDED_TOOLS.includes(row.tool) && OUTCOMES.includes(row.outcome) && Number.isInteger(row.rule) && Number.isInteger(row.version);
 async function takeEvents(dir) {
-  const held = await readFile5(join3(dir, SENDING), "utf8").catch(() => null);
-  const text = held ?? await rename4(join3(dir, EVENTS), join3(dir, SENDING)).then(() => readFile5(join3(dir, SENDING), "utf8")).catch(() => "");
+  const held = await readFile5(join4(dir, SENDING), "utf8").catch(() => null);
+  const text = held ?? await rename4(join4(dir, EVENTS), join4(dir, SENDING)).then(() => readFile5(join4(dir, SENDING), "utf8")).catch(() => "");
   return text.split("\n").flatMap((row) => {
     try {
       const event = row ? JSON.parse(row) : null;
@@ -1939,11 +1966,11 @@ async function takeEvents(dir) {
     }
   });
 }
-var sentEvents = (dir) => rm5(join3(dir, SENDING), { force: true });
+var sentEvents = (dir) => rm5(join4(dir, SENDING), { force: true });
 async function refreshDue(dir, now) {
-  const tried = await stat3(join3(dir, TRIED)).then((info) => info.mtimeMs, () => 0);
+  const tried = await stat4(join4(dir, TRIED)).then((info) => info.mtimeMs, () => 0);
   if (now - tried < REFRESH_MS) return false;
-  await writeFile4(join3(dir, TRIED), "", { mode: 384 });
+  await writeFile4(join4(dir, TRIED), "", { mode: 384 });
   return true;
 }
 var ENV_WORD = String.raw`CLAUDE_PLUGIN_(?:DATA|OPTION_WORKSPACE_URL)=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+`;
@@ -1961,7 +1988,7 @@ async function preTool(dir, input, now) {
   if (isOwnCommand(callOf(input).command)) return { out: null, stale: false };
   const copy = await readCopy(dir);
   if (!copy) {
-    const strict = await stat3(join3(dir, STRICT)).then(() => true, () => false);
+    const strict = await stat4(join4(dir, STRICT)).then(() => true, () => false);
     return { out: strict ? denied("deny", "CommonRig's saved rules can't be read on this machine and one is marked strict. Tell the person: /commonrig-guard:refresh, or /commonrig-guard:off to stop checking here.") : null, stale: true };
   }
   const tool = typeof input.tool_name === "string" ? input.tool_name : "";
@@ -1976,7 +2003,7 @@ async function preToolCodex(dir, input, now, options) {
   if (!calls.length || calls.some(({ call }) => isOwnCommand(call.command))) return { out: null, stale: false };
   const copy = await readCopy(dir);
   if (!copy) {
-    const strict = options.enforce && await stat3(join3(dir, STRICT)).then(() => true, () => false);
+    const strict = options.enforce && await stat4(join4(dir, STRICT)).then(() => true, () => false);
     return { out: strict ? denied("deny", "CommonRig's saved rules can't be read on this machine and one is marked strict. Tell the person: run the guard's refresh, or turn it off here.") : null, stale: true };
   }
   const rules = options.enforce ? copy.rules : copy.rules.map((rule2) => rule2.mode === "on" ? { ...rule2, mode: "log" } : rule2);
@@ -2018,7 +2045,7 @@ function statusOf(copy, off, signedIn, now) {
 var SCOPE2 = "rules offline_access";
 var REFRESH_TIMEOUT_MS = 3e3;
 var REPORT_ROWS = 100;
-var dataDir = () => process.env.CLAUDE_PLUGIN_DATA || join4(homedir(), ".commonrig-guard");
+var dataDir = () => process.env.CLAUDE_PLUGIN_DATA || join5(homedir(), ".commonrig-guard");
 async function callTool(dir, held, name, args) {
   assertSafeUrl(held.url);
   const token4 = await tokenOf(dir, held, Date.now());

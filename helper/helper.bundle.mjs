@@ -23,9 +23,9 @@ import { join as join26 } from "node:path";
 import { createInterface as createInterface2 } from "node:readline";
 
 // src/auth.ts
-import { createHash as createHash3, randomBytes } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir as mkdir4, readFile as readFile7, rm as rm6 } from "node:fs/promises";
+import { mkdir as mkdir4, readFile as readFile7, rm as rm6, stat as stat5 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join as join7 } from "node:path";
 
@@ -1635,54 +1635,236 @@ function dropReason(prompt, agentId, crons, key) {
   return null;
 }
 
+// src/instructions-cache.ts
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readdir, readFile as readFile2, rm as rm2 } from "node:fs/promises";
+import { join } from "node:path";
+var HOOK_ROOM = 9900;
+var SESSION_ROOM = 760;
+var PATH_ROOM = 260;
+var PARTS2 = 6;
+function leadText(day, cutPath) {
+  const cut = cutPath === null ? "" : ` Cut here for room: the whole copy is in ${cutPath.length > PATH_ROOM ? "the helper's instructions folder" : cutPath}, and start sends it whole.`;
+  return `CommonRig's instructions for this folder, as start last sent them (${day}), from the helper's own copy. start says if they changed.${cut}`;
+}
+var labelText = (part, parts) => `Part ${part} of ${parts} of CommonRig's instructions: one block split at line ends, and the parts may arrive in any order, so read them in part order.`;
+var fenced = (text2) => `[instructions]
+${text2}
+[/instructions]`;
+var PART_ROOM = HOOK_ROOM - SESSION_ROOM - (leadText("2026-01-01", "x".repeat(PATH_ROOM)).length + 1) - (labelText(PARTS2, PARTS2).length + 1) - fenced("").length;
+var CONTEXT_ROOM = PARTS2 * PART_ROOM;
+var BLOCK = /\n\[instructions\]\n([\s\S]*?)\n\[\/instructions\]/;
+var KEY = /^p?\d{1,15}:\d{1,9}(?:,\d{1,15}:\d{1,9}){0,20}$/;
+var POINTER = /^(?:Unchanged since|Not yet given|The same as the copy)/;
+var PERSON_HEAD = "your person's own (their Home): ";
+var whoseOf = (head) => head.replace(/^## [^,]*, /, "");
+var headAt = (lines, index, num2, version, person) => lines[index - 1] === "" && new RegExp(`^## [A-Z][A-Z0-9]*-${num2} v${version}, `).test(lines[index]) && whoseOf(lines[index]).startsWith(PERSON_HEAD) === person;
+var SHORT3 = /^(?:Cut at \d+ of \d+ characters: |Not shown here \()/;
+function ownLayers(block, key) {
+  const lines = block.split("\n");
+  const elements = key.split(",");
+  const heads = [];
+  for (const element of elements) {
+    const [num2, version] = element.replace(/^p/, "").split(":");
+    const found2 = lines.flatMap((_, index) => headAt(lines, index, num2, version, element.startsWith("p")) ? [index] : []);
+    if (found2.length !== 1 || found2[0] <= (heads.at(-1) ?? 0)) return null;
+    heads.push(found2[0]);
+  }
+  const kept = [];
+  const out = lines.slice(0, heads[0] - 1);
+  for (const [at, element] of elements.entries()) {
+    const head = heads[at];
+    const whose = whoseOf(lines[head]);
+    if (!element.startsWith("p") && !whose.startsWith("workspace: ") && !whose.startsWith("project ")) return null;
+    if (whose.startsWith("project ")) continue;
+    const layer = lines.slice(head - 1, at + 1 < heads.length ? heads[at + 1] - 1 : lines.length);
+    if (layer.some((line) => SHORT3.test(line))) continue;
+    kept.push(element);
+    out.push(...layer);
+  }
+  return { key: kept.join(","), block: out.join("\n") };
+}
+var MARK_WAIT_MS = 3e3;
+async function signedInAs(dataDir2) {
+  const held = await readCredentials(dataDir2).catch(() => null);
+  if (!held?.refresh_token || typeof held.client_id !== "string" || !held.client_id) return null;
+  return createHash("sha256").update(`${held.url}
+${held.client_id}`).digest("hex").slice(0, 32);
+}
+var folderKey = (cwd, owner, dest) => {
+  let path = cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (/^[a-z]:\//i.test(path)) path = path.toLowerCase();
+  return createHash("sha256").update(`${owner}
+${dest}
+${path}`).digest("hex");
+};
+var fileFor = (dataDir2, cwd, owner, dest) => join(dataDir2, "instructions", `${folderKey(cwd, owner, dest ?? "")}.w1.json`);
+function replyText(response) {
+  if (typeof response === "string") return response;
+  const list2 = Array.isArray(response) ? response : typeof response === "object" && response !== null && Array.isArray(response.content) ? response.content : null;
+  if (!list2) return null;
+  const text2 = list2.map((part) => typeof part === "object" && part !== null && typeof part.text === "string" ? part.text : "").join("");
+  return text2 || null;
+}
+function readServed(text2) {
+  const head = text2.split("\n\n")[0] ?? "";
+  let body;
+  try {
+    body = JSON.parse(head);
+  } catch {
+    return null;
+  }
+  const key = typeof body.instructions_key === "string" && KEY.test(body.instructions_key) ? body.instructions_key : null;
+  const block = BLOCK.exec(text2)?.[1] ?? null;
+  return { key, block: block && !POINTER.test(block) ? block : null, started: !("error" in body) && "resumed" in body };
+}
+async function noteServed(dataDir2, cwd, response, now, dest) {
+  if (dest === null) return;
+  const text2 = replyText(response);
+  const served = text2 ? readServed(text2) : null;
+  if (!served) return;
+  const owner = await signedInAs(dataDir2);
+  if (!owner) return;
+  const file = fileFor(dataDir2, cwd, owner, dest);
+  if (!served.key) {
+    if (served.started && await ownFolder(dataDir2)) await rm2(file, { force: true });
+    return;
+  }
+  if (!served.block) return;
+  const own = ownLayers(served.block, served.key);
+  if (!own?.key) {
+    if (await ownFolder(dataDir2)) await rm2(file, { force: true });
+    return;
+  }
+  await mkdir(join(dataDir2, "instructions"), { recursive: true, mode: 448 });
+  await writeAtomic(file, JSON.stringify({ key: own.key, block: own.block, at: now, owner, ...dest ? { dest } : {} }));
+}
+var ownFolder = async (dataDir2) => (await lstat(join(dataDir2, "instructions")).catch(() => null))?.isDirectory() === true;
+var OLD_COPY = /^[0-9a-f]{64}\.json$/;
+async function sweepCopies(dataDir2) {
+  const folder = join(dataDir2, "instructions");
+  if (!await ownFolder(dataDir2)) return;
+  for (const name of (await readdir(folder)).filter((one2) => OLD_COPY.test(one2))) await rm2(join(folder, name), { force: true }).catch(() => void 0);
+}
+async function cachedFor(dataDir2, cwd, dest) {
+  if (!cwd || dest === null) return null;
+  const found2 = await cachedRaw(dataDir2, cwd, dest);
+  return found2 && found2.dest === dest ? found2 : null;
+}
+async function cachedRaw(dataDir2, cwd, dest) {
+  const owner = await signedInAs(dataDir2);
+  if (!owner) return null;
+  try {
+    const raw = JSON.parse(await readFile2(fileFor(dataDir2, cwd, owner, dest), "utf8"));
+    return raw.owner === owner && typeof raw.key === "string" && KEY.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+function partOf(flags2) {
+  const at = flags2.indexOf("--part");
+  const value = at >= 0 ? Number(flags2[at + 1]) : NaN;
+  return Number.isInteger(value) && value >= 1 && value <= PARTS2 ? value : void 0;
+}
+function splitParts(block, room = PART_ROOM) {
+  const parts = [];
+  let hard = false;
+  let rest = block;
+  while (rest.length > room) {
+    const cut = rest.lastIndexOf("\n", room);
+    if (cut < 0) hard = true;
+    parts.push(rest.slice(0, cut >= 0 ? cut : room));
+    rest = rest.slice(cut >= 0 ? cut + 1 : room);
+  }
+  parts.push(rest);
+  return { parts, hard };
+}
+var splitBlock = (block, room = PART_ROOM) => splitParts(block, room).parts;
+var fits = (block) => {
+  const { parts, hard } = splitParts(block);
+  return !hard && parts.length <= PARTS2;
+};
+function cachedContext(cached, dataDir2, cwd, part) {
+  const whole3 = fits(cached.block);
+  const parts = splitBlock(cached.block).slice(0, PARTS2);
+  const day = new Date(cached.at).toISOString().slice(0, 10);
+  const lead = leadText(day, whole3 ? null : fileFor(dataDir2, cwd, cached.owner, cached.dest));
+  if (part === void 0) return { text: `${lead}
+${fenced(parts.join("\n"))}`, whole: whole3, parts: 1 };
+  const share = parts[part - 1];
+  if (share === void 0) return { text: null, whole: whole3, parts: parts.length };
+  if (parts.length === 1) return { text: `${lead}
+${fenced(share)}`, whole: whole3, parts: 1 };
+  return { text: `${part === 1 ? `${lead}
+` : ""}${labelText(part, parts.length)}
+${fenced(share)}`, whole: whole3, parts: parts.length };
+}
+var injectedKey = (cached) => cached && fits(cached.block) ? cached.key : null;
+
 // src/names.ts
-import { mkdir as mkdir2, readFile as readFile2 } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { mkdir as mkdir3, readFile as readFile3 } from "node:fs/promises";
+import { join as join3 } from "node:path";
 
 // src/never-send.ts
-import { mkdir, stat as stat2 } from "node:fs/promises";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { mkdir as mkdir2, stat as stat2 } from "node:fs/promises";
+import { join as join2 } from "node:path";
 var NEVER_SEND_FILE = "never-send.json";
 var MAX_WORDS = 500;
 var MAX_WORD = 200;
 var WITHHELD = "[withheld]";
 var empty = () => ({ mode: "drop", words: [] });
-var cleanWord = (word) => {
-  const trimmed = word.trim().replace(/\s+/g, " ");
-  return trimmed && trimmed.length <= MAX_WORD && /[\p{L}\p{N}]/u.test(trimmed) ? trimmed : null;
-};
+var WRAPPING = /^[\s,"'\u2018-\u201f]+|[\s,"'\u2018-\u201f]+$/gu;
+var unwrapped = (word) => word.replace(WRAPPING, "").replace(/\s+/g, " ");
+function wordProblem(word) {
+  const entry = unwrapped(word);
+  if (!/[\p{L}\p{N}]/u.test(entry)) return "an entry needs a letter or a digit in it";
+  return entry.length > MAX_WORD ? `an entry stops at ${MAX_WORD} characters` : null;
+}
+var cleanWord = (word) => wordProblem(word) ? null : unwrapped(word);
+var digitsKept = (raw, mark = "") => raw.replace(/"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*/g, (part) => part.startsWith('"') ? part : `"${mark}${part}"`);
+var NUMBER = `\\u0000number-${randomBytes(12).toString("hex")}:`;
+var NUMBER_WRITTEN = new RegExp(`"${NUMBER.replace("\\", "\\\\")}([^"]*)"`, "g");
 async function readNeverSend(dir) {
   let raw;
   try {
-    raw = await textOf(join(dir, NEVER_SEND_FILE));
-    if (!raw && !await stat2(join(dir, NEVER_SEND_FILE)).then(() => true, (error) => error.code !== "ENOENT")) return empty();
+    raw = await textOf(join2(dir, NEVER_SEND_FILE));
+    if (!raw && !await stat2(join2(dir, NEVER_SEND_FILE)).then(() => true, (error) => error.code !== "ENOENT")) return empty();
   } catch {
     return "unreadable";
   }
   try {
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    const clean = raw.replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(clean);
     if (typeof parsed !== "object" || !parsed || !Array.isArray(parsed.words)) return "unreadable";
-    const words = parsed.words.flatMap((word) => typeof word === "string" ? [cleanWord(word)].filter((clean) => clean !== null) : []);
-    return { mode: parsed.mode === "mask" ? "mask" : "drop", words: [...new Set(words)].slice(0, MAX_WORDS) };
+    const { mode, words } = parsed;
+    const { mode: _mode, words: _words, ...kept } = JSON.parse(digitsKept(clean, NUMBER));
+    if (!words.every((word) => typeof word === "string" || typeof word === "number")) return "unreadable";
+    const said2 = words.some((word) => typeof word === "number") ? JSON.parse(digitsKept(clean)).words : words;
+    const usable2 = (word) => /[\p{L}\p{N}]/u.test(word);
+    const unusable = said2.filter((word) => word.trim() && !usable2(word));
+    return { mode: mode === "mask" ? "mask" : "drop", words: [...new Set(said2.filter(usable2).map(unwrapped))], ...unusable.length ? { unusable } : {}, ...Object.keys(kept).length ? { kept } : {} };
   } catch {
     return "unreadable";
   }
 }
-var text = (list2) => `${JSON.stringify(list2, null, 2)}
+var text = ({ mode, words, unusable = [], kept = {} }) => `${JSON.stringify({ ...kept, mode, words: [...words, ...unusable] }, null, 2).replace(NUMBER_WRITTEN, "$1")}
 `;
 async function changeNeverSend(dir, change2) {
-  await mkdir(dir, { recursive: true, mode: 448 });
-  const done = await withLock(join(dir, `${NEVER_SEND_FILE}.lock`), Date.now(), async (owns) => {
-    if (!await dropUnfinished(join(dir, NEVER_SEND_FILE))) return null;
+  await mkdir2(dir, { recursive: true, mode: 448 });
+  const done = await withLock(join2(dir, `${NEVER_SEND_FILE}.lock`), Date.now(), async (owns) => {
+    if (!await dropUnfinished(join2(dir, NEVER_SEND_FILE))) return null;
+    const now = () => textOf(join2(dir, NEVER_SEND_FILE)).catch(() => null);
+    const was = await now();
     const read4 = await readNeverSend(dir);
     if (read4 === "unreadable") return { list: read4 };
     const next = change2(read4);
-    if (next && !await writeAtomic(join(dir, NEVER_SEND_FILE), text(next), owns)) return null;
+    if (next && !await writeAtomic(join2(dir, NEVER_SEND_FILE), text(next), async () => await owns() && await now() === was)) return null;
     return { list: next };
   });
   return done ? done.list : "busy";
 }
-var escape = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+");
+var escape = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+").replace(/['\u2018\u2019]/g, "['\u2018\u2019]");
 var forms = (word) => [word, word.normalize("NFC"), word.normalize("NFD")];
 function wordPattern(words) {
   if (!words.length) return null;
@@ -1743,15 +1925,29 @@ function textScreen(list2) {
 function screen(text2, list2) {
   return textScreen(list2)(text2);
 }
-var neverSendArgs = (line) => [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
+var withoutEntries = (list2, entries) => {
+  const gone = new Set(entries.map((word) => unwrapped(word).toLowerCase()));
+  const stays3 = (word) => !gone.has(unwrapped(word).toLowerCase());
+  return { ...list2, words: list2.words.filter(stays3), ...list2.unusable ? { unusable: list2.unusable.filter(stays3) } : {} };
+};
+var shellEntries = (args, listed3 = []) => {
+  const known = new Set(listed3.map((word) => unwrapped(word).toLowerCase()));
+  return args.flatMap((arg) => /\s/.test(arg) || known.has(unwrapped(arg).toLowerCase()) ? [arg] : arg.split(/(?<!\d),|,(?!\d)/).filter(Boolean));
+};
+function neverSendArgs(line, listed3 = []) {
+  const whole3 = listed3.filter((word) => /^[^\s,]\S*,\S*[^\s,]$/.test(word)).sort((a, b) => b.length - a.length).map((word) => `(?<=(?:^|\\s),*)${escape(word)}(?=,*(?:\\s|$))`);
+  const parts = new RegExp(`["\u201C-\u201F]([^"\u201C-\u201F]*)["\u201C-\u201F]|'([^']*)'|[\u2018\u201B]([^\u2018\u2019]*)\u2019|(${[...whole3, "(?:[^\\s,]|(?<=\\d),(?=\\d))+"].join("|")})`, "gi");
+  return [...line.matchAll(parts)].map((match) => match[1] ?? match[2] ?? match[3] ?? match[4] ?? "");
+}
 
 // src/names.ts
 var NAMES_FILE = "private-names.txt";
 var MAX_NAME = 200;
+var HEADER = "# Private names: a prompt that names one is never filed as a shared request. This list stays on this machine";
 var parse = (text2) => [...new Set(text2.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#")))];
 async function readNames(dir) {
   try {
-    return parse(await readFile2(join2(dir, NAMES_FILE), "utf8"));
+    return parse(await readFile3(join3(dir, NAMES_FILE), "utf8"));
   } catch (error) {
     return error.code === "ENOENT" ? [] : null;
   }
@@ -1775,17 +1971,23 @@ async function setName(dir, name, on) {
   const clean = name.replace(/\s+/g, " ").trim();
   const problem = on ? nameProblem(clean) : null;
   if (problem) throw new Error(problem);
-  await mkdir2(dir, { recursive: true, mode: 448 });
-  const kept = await withLock(join2(dir, `${NAMES_FILE}.lock`), Date.now(), async (owns) => {
-    if (!await dropUnfinished(join2(dir, NAMES_FILE))) return null;
-    const names = await readNames(dir);
-    if (names === null) throw new Error(`${NAMES_FILE} could not be read. Fix or remove it by hand`);
-    const next = on ? [.../* @__PURE__ */ new Set([...names, clean])] : names.filter((held) => held.toLowerCase() !== clean.toLowerCase());
-    return await writeAtomic(join2(dir, NAMES_FILE), `# Private names: a prompt that names one is never filed as a shared request. This list stays on this machine
-${next.join("\n")}
-`, owns) ? next : null;
+  await mkdir3(dir, { recursive: true, mode: 448 });
+  const kept = await withLock(join3(dir, `${NAMES_FILE}.lock`), Date.now(), async (owns) => {
+    if (!await dropUnfinished(join3(dir, NAMES_FILE))) return null;
+    const now = () => readFile3(join3(dir, NAMES_FILE), "utf8").catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw new Error(`${NAMES_FILE} could not be read. Fix or remove it by hand`);
+    });
+    const held = await now();
+    const was = held ?? `${HEADER}
+`;
+    const lines = was.split(/(?<=\n)/);
+    const end = was.includes("\r\n") ? "\r\n" : "\n";
+    const isIt = (line) => line.trim().toLowerCase() === clean.toLowerCase();
+    const text2 = !on ? lines.filter((line) => !isIt(line)).join("") : lines.some((line) => line.trim() === clean) ? was : `${was}${was && !was.endsWith("\n") ? end : ""}${clean}${end}`;
+    return await writeAtomic(join3(dir, NAMES_FILE), text2, async () => await owns() && await now() === held) ? parse(text2) : null;
   });
-  if (!kept) throw new Error("another command is changing the list. Try again");
+  if (!kept) throw new Error("the list is being changed elsewhere. Try again");
   return kept;
 }
 async function heldLocally(dir, texts) {
@@ -1812,174 +2014,6 @@ async function namesHeld(dir, names) {
 // src/route.ts
 import { readFile as readFile4, realpath, rm as rm3, stat as stat3 } from "node:fs/promises";
 import { dirname, join as join4, resolve } from "node:path";
-
-// src/instructions-cache.ts
-import { createHash } from "node:crypto";
-import { lstat, mkdir as mkdir3, readdir, readFile as readFile3, rm as rm2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
-var HOOK_ROOM = 9900;
-var SESSION_ROOM = 760;
-var PATH_ROOM = 260;
-var PARTS2 = 6;
-function leadText(day, cutPath) {
-  const cut = cutPath === null ? "" : ` Cut here for room: the whole copy is in ${cutPath.length > PATH_ROOM ? "the helper's instructions folder" : cutPath}, and start sends it whole.`;
-  return `CommonRig's instructions for this folder, as start last sent them (${day}), from the helper's own copy. start says if they changed.${cut}`;
-}
-var labelText = (part, parts) => `Part ${part} of ${parts} of CommonRig's instructions: one block split at line ends, and the parts may arrive in any order, so read them in part order.`;
-var fenced = (text2) => `[instructions]
-${text2}
-[/instructions]`;
-var PART_ROOM = HOOK_ROOM - SESSION_ROOM - (leadText("2026-01-01", "x".repeat(PATH_ROOM)).length + 1) - (labelText(PARTS2, PARTS2).length + 1) - fenced("").length;
-var CONTEXT_ROOM = PARTS2 * PART_ROOM;
-var BLOCK = /\n\[instructions\]\n([\s\S]*?)\n\[\/instructions\]/;
-var KEY = /^p?\d{1,15}:\d{1,9}(?:,\d{1,15}:\d{1,9}){0,20}$/;
-var POINTER = /^(?:Unchanged since|Not yet given|The same as the copy)/;
-var PERSON_HEAD = "your person's own (their Home): ";
-var whoseOf = (head) => head.replace(/^## [^,]*, /, "");
-var headAt = (lines, index, num2, version, person) => lines[index - 1] === "" && new RegExp(`^## [A-Z][A-Z0-9]*-${num2} v${version}, `).test(lines[index]) && whoseOf(lines[index]).startsWith(PERSON_HEAD) === person;
-var SHORT3 = /^(?:Cut at \d+ of \d+ characters: |Not shown here \()/;
-function ownLayers(block, key) {
-  const lines = block.split("\n");
-  const elements = key.split(",");
-  const heads = [];
-  for (const element of elements) {
-    const [num2, version] = element.replace(/^p/, "").split(":");
-    const found2 = lines.flatMap((_, index) => headAt(lines, index, num2, version, element.startsWith("p")) ? [index] : []);
-    if (found2.length !== 1 || found2[0] <= (heads.at(-1) ?? 0)) return null;
-    heads.push(found2[0]);
-  }
-  const kept = [];
-  const out = lines.slice(0, heads[0] - 1);
-  for (const [at, element] of elements.entries()) {
-    const head = heads[at];
-    const whose = whoseOf(lines[head]);
-    if (!element.startsWith("p") && !whose.startsWith("workspace: ") && !whose.startsWith("project ")) return null;
-    if (whose.startsWith("project ")) continue;
-    const layer = lines.slice(head - 1, at + 1 < heads.length ? heads[at + 1] - 1 : lines.length);
-    if (layer.some((line) => SHORT3.test(line))) continue;
-    kept.push(element);
-    out.push(...layer);
-  }
-  return { key: kept.join(","), block: out.join("\n") };
-}
-var MARK_WAIT_MS = 3e3;
-async function signedInAs(dataDir2) {
-  const held = await readCredentials(dataDir2).catch(() => null);
-  if (!held?.refresh_token || typeof held.client_id !== "string" || !held.client_id) return null;
-  return createHash("sha256").update(`${held.url}
-${held.client_id}`).digest("hex").slice(0, 32);
-}
-var folderKey = (cwd, owner, dest) => {
-  let path = cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  if (/^[a-z]:\//i.test(path)) path = path.toLowerCase();
-  return createHash("sha256").update(`${owner}
-${dest}
-${path}`).digest("hex");
-};
-var fileFor = (dataDir2, cwd, owner, dest) => join3(dataDir2, "instructions", `${folderKey(cwd, owner, dest ?? "")}.w1.json`);
-function replyText(response) {
-  if (typeof response === "string") return response;
-  const list2 = Array.isArray(response) ? response : typeof response === "object" && response !== null && Array.isArray(response.content) ? response.content : null;
-  if (!list2) return null;
-  const text2 = list2.map((part) => typeof part === "object" && part !== null && typeof part.text === "string" ? part.text : "").join("");
-  return text2 || null;
-}
-function readServed(text2) {
-  const head = text2.split("\n\n")[0] ?? "";
-  let body;
-  try {
-    body = JSON.parse(head);
-  } catch {
-    return null;
-  }
-  const key = typeof body.instructions_key === "string" && KEY.test(body.instructions_key) ? body.instructions_key : null;
-  const block = BLOCK.exec(text2)?.[1] ?? null;
-  return { key, block: block && !POINTER.test(block) ? block : null, started: !("error" in body) && "resumed" in body };
-}
-async function noteServed(dataDir2, cwd, response, now, dest) {
-  if (dest === null) return;
-  const text2 = replyText(response);
-  const served = text2 ? readServed(text2) : null;
-  if (!served) return;
-  const owner = await signedInAs(dataDir2);
-  if (!owner) return;
-  const file = fileFor(dataDir2, cwd, owner, dest);
-  if (!served.key) {
-    if (served.started && await ownFolder(dataDir2)) await rm2(file, { force: true });
-    return;
-  }
-  if (!served.block) return;
-  const own = ownLayers(served.block, served.key);
-  if (!own?.key) {
-    if (await ownFolder(dataDir2)) await rm2(file, { force: true });
-    return;
-  }
-  await mkdir3(join3(dataDir2, "instructions"), { recursive: true, mode: 448 });
-  await writeAtomic(file, JSON.stringify({ key: own.key, block: own.block, at: now, owner, ...dest ? { dest } : {} }));
-}
-var ownFolder = async (dataDir2) => (await lstat(join3(dataDir2, "instructions")).catch(() => null))?.isDirectory() === true;
-var OLD_COPY = /^[0-9a-f]{64}\.json$/;
-async function sweepCopies(dataDir2) {
-  const folder = join3(dataDir2, "instructions");
-  if (!await ownFolder(dataDir2)) return;
-  for (const name of (await readdir(folder)).filter((one2) => OLD_COPY.test(one2))) await rm2(join3(folder, name), { force: true }).catch(() => void 0);
-}
-async function cachedFor(dataDir2, cwd, dest) {
-  if (!cwd || dest === null) return null;
-  const found2 = await cachedRaw(dataDir2, cwd, dest);
-  return found2 && found2.dest === dest ? found2 : null;
-}
-async function cachedRaw(dataDir2, cwd, dest) {
-  const owner = await signedInAs(dataDir2);
-  if (!owner) return null;
-  try {
-    const raw = JSON.parse(await readFile3(fileFor(dataDir2, cwd, owner, dest), "utf8"));
-    return raw.owner === owner && typeof raw.key === "string" && KEY.test(raw.key) && typeof raw.block === "string" && typeof raw.at === "number" ? raw : null;
-  } catch {
-    return null;
-  }
-}
-function partOf(flags2) {
-  const at = flags2.indexOf("--part");
-  const value = at >= 0 ? Number(flags2[at + 1]) : NaN;
-  return Number.isInteger(value) && value >= 1 && value <= PARTS2 ? value : void 0;
-}
-function splitParts(block, room = PART_ROOM) {
-  const parts = [];
-  let hard = false;
-  let rest = block;
-  while (rest.length > room) {
-    const cut = rest.lastIndexOf("\n", room);
-    if (cut < 0) hard = true;
-    parts.push(rest.slice(0, cut >= 0 ? cut : room));
-    rest = rest.slice(cut >= 0 ? cut + 1 : room);
-  }
-  parts.push(rest);
-  return { parts, hard };
-}
-var splitBlock = (block, room = PART_ROOM) => splitParts(block, room).parts;
-var fits = (block) => {
-  const { parts, hard } = splitParts(block);
-  return !hard && parts.length <= PARTS2;
-};
-function cachedContext(cached, dataDir2, cwd, part) {
-  const whole3 = fits(cached.block);
-  const parts = splitBlock(cached.block).slice(0, PARTS2);
-  const day = new Date(cached.at).toISOString().slice(0, 10);
-  const lead = leadText(day, whole3 ? null : fileFor(dataDir2, cwd, cached.owner, cached.dest));
-  if (part === void 0) return { text: `${lead}
-${fenced(parts.join("\n"))}`, whole: whole3, parts: 1 };
-  const share = parts[part - 1];
-  if (share === void 0) return { text: null, whole: whole3, parts: parts.length };
-  if (parts.length === 1) return { text: `${lead}
-${fenced(share)}`, whole: whole3, parts: 1 };
-  return { text: `${part === 1 ? `${lead}
-` : ""}${labelText(part, parts.length)}
-${fenced(share)}`, whole: whole3, parts: parts.length };
-}
-var injectedKey = (cached) => cached && fits(cached.block) ? cached.key : null;
-
-// src/route.ts
 var ROUTE_FILE = "route.json";
 var ROUTE_FRESH_MS = 2 * 6e4;
 var ROUTE_STALE_MS = 60 * 6e4;
@@ -1993,7 +2027,7 @@ function parseRoute(text2, now) {
     if (!isRoute(parsed)) return null;
     const places = parsed.places.filter((one2) => typeof one2?.slug === "string").map((one2) => ({ slug: one2.slug, name: String(one2.name ?? one2.slug), reached: one2.reached === true, words: strings(one2.words), strong: strings(one2.strong), remotes: strings(one2.remotes) }));
     const folders = parsed.folders.filter((one2) => typeof one2?.folder === "string" && (typeof one2?.workspace === "string" || one2?.workspace === null));
-    return { here: parsed.here, places, folders, gone: strings(parsed.gone), at: now };
+    return { here: parsed.here, places, folders, gone: strings(parsed.gone), at: now, ...typeof parsed.person === "string" && parsed.person ? { person: parsed.person } : {} };
   } catch {
     return null;
   }
@@ -2063,6 +2097,32 @@ var usable = (route, by, now) => route.by === (by ?? "") && now - route.at <= RO
 async function usableRoute(dir, now) {
   const [route, by] = [await readRoute(dir), await signedInAs(dir)];
   return route && usable(route, by, now) ? route : null;
+}
+var SIGN_INS_FILE = "signins.json";
+var SIGN_INS_MAX = 50;
+async function noteSignIn(dir, by, person) {
+  const path = join4(dir, SIGN_INS_FILE);
+  const text2 = await textOf(path);
+  let kept = null;
+  try {
+    kept = JSON.parse(text2);
+  } catch {
+  }
+  const known = Array.isArray(kept) ? kept.filter((one2) => typeof one2?.by === "string" && typeof one2?.person === "string") : [];
+  if (!known.some((one2) => one2.by === by && one2.person === person)) await writeAtomic(path, JSON.stringify([...known.filter((one2) => one2.by !== by), { by, person }].slice(-SIGN_INS_MAX)));
+  return known.filter((one2) => one2.person === person && one2.by !== by).map((one2) => one2.by);
+}
+var isMine = (route, as) => as === route.by || route.mine?.includes(as) === true;
+async function whoseNow(dir, given, now) {
+  const [by, held] = [await signedInAs(dir), await readCredentials(dir)];
+  const route = by === null ? null : given?.by === by ? given : await usableRoute(dir, now);
+  const since = by === null ? void 0 : held?.since;
+  const told = route !== null && route.mine !== void 0;
+  return (as, at) => {
+    if (as === void 0) return since !== void 0 && at < since ? "other" : "own";
+    if (as === by) return "own";
+    return told ? isMine(route, as) ? "own" : "other" : "unread";
+  };
 }
 var plainPath = (path) => path.replace(/^[\\/]{2}[?.][\\/](?:UNC[\\/])?/i, (lead) => /UNC/i.test(lead) ? "//" : "");
 function cleanFolder(path, platform = process.platform) {
@@ -2301,14 +2361,18 @@ async function recordDrop(dir, reason, count = 1) {
   if (size >= DROP_MAX_BYTES) return;
   await append(dir, [{ drop: reason, count }]);
 }
-async function spoolRow(dir, given, pauseKeys, dest, held, asking, kept = false) {
+var signed = async (dir, as) => {
+  const by = as === void 0 ? await signedInAs(dir) : as;
+  return by ? { as: by } : {};
+};
+async function spoolRow(dir, given, pauseKeys, dest, held, asking, kept = false, as) {
   const row = held?.placed !== void 0 && (held.refused || tooOld(given, held.placed)) ? { ...given, at: held.placed } : given;
   const size = await stat4(join5(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) {
     if (!kept) await recordDrop(dir, "spool_full");
     return false;
   }
-  await append(dir, [{ row, pauseKeys, ...dest ? { dest } : {}, ...held ? { held: held.at } : {}, ...asking ? { asking } : {} }]);
+  await append(dir, [{ row, pauseKeys, ...dest ? { dest } : {}, ...held ? { held: held.at } : {}, ...asking ? { asking } : {}, ...await signed(dir, as) }]);
   return true;
 }
 var SPOOL_TIDY_BYTES = 1024 * 1024;
@@ -2325,7 +2389,7 @@ async function tidyUsage(dir) {
       if (!line.startsWith('{"usage":')) return;
       try {
         const entry = JSON.parse(line);
-        const key = JSON.stringify([entry.usage.client_session, entry.dest]);
+        const key = JSON.stringify([entry.usage.client_session, entry.dest, entry.as]);
         const prior = last.get(key);
         const stands = prior && newerUsage(prior.entry, entry) === prior.entry ? prior : { at, entry };
         if (prior) drop.add(stands === prior ? at : prior.at);
@@ -2342,21 +2406,21 @@ async function tidyUsage(dir) {
     return true;
   }, LOCK_WAIT_MS);
 }
-async function spoolUsage(dir, usage, pauseKeys, dest) {
+async function spoolUsage(dir, usage, pauseKeys, dest, as) {
   if (await stat4(join5(dir, SPOOL)).then((info) => info.size, () => 0) >= SPOOL_TIDY_BYTES) await tidyUsage(dir).catch(() => void 0);
   const size = await stat4(join5(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) {
     await recordDrop(dir, "spool_full");
     return false;
   }
-  await append(dir, [{ usage, pauseKeys, ...dest ? { dest } : {}, at: Date.now() }]);
+  await append(dir, [{ usage, pauseKeys, ...dest ? { dest } : {}, at: Date.now(), ...await signed(dir, as) }]);
   return true;
 }
-async function spoolLive(dir, live, pauseKeys, dest) {
+async function spoolLive(dir, live, pauseKeys, dest, as) {
   if (await liveHeldForServer(dir, live.at)) return;
   const size = await stat4(join5(dir, SPOOL)).then((info) => info.size, () => 0);
   if (size >= SPOOL_MAX_BYTES) return;
-  await append(dir, [{ live, pauseKeys, ...dest ? { dest } : {} }]);
+  await append(dir, [{ live, pauseKeys, ...dest ? { dest } : {}, ...await signed(dir, as) }]);
 }
 var HELD_BESIDE = "held.beside.";
 var HELD_EXTRA = "held.extra.";
@@ -2542,7 +2606,7 @@ async function heldCounts(dir) {
   return counts;
 }
 var heldNow = (dir) => readHeldFile(dir);
-var heldFor = (entry) => entry.gone || entry.whole && entry.why === "reach_off" && !entry.dest ? ", its workspace was gone when last read: place it or drop it" : entry.why === "repo_in_several" ? ", between two workspaces: place it if it stays" : entry.why === "no_route" && entry.where?.remote === REMOTE_UNKNOWN ? ", its repo could not be read: place it if it stays" : "";
+var heldFor = (entry) => entry.queued ? ", typed under another sign-in: place it if it is yours, or drop it" : entry.gone || entry.whole && entry.why === "reach_off" && !entry.dest ? ", its workspace was gone when last read: place it or drop it" : entry.why === "repo_in_several" ? ", between two workspaces: place it if it stays" : entry.why === "no_route" && entry.where?.remote === REMOTE_UNKNOWN ? ", its repo could not be read: place it if it stays" : "";
 function heldLine(entry, now, names) {
   const because = !names || !entry.by ? "" : "code" in entry.by ? ", has text in a code not read here" : `, ${entry.by.word === void 0 ? "a word" : `"${entry.by.word}"`} names ${names.get(entry.by.slug) ?? entry.by.slug}`;
   return `${entry.id}: ${entry.row.type}, ${entry.why}${entry.dest ? ` (belongs to ${entry.dest})` : entry.home ? ` (typed in ${entry.home})` : ""}${heldFor(entry)}, ${entry.row.length} chars, ${Math.round((now - entry.at) / 36e5)} h old${because}`;
@@ -2593,6 +2657,7 @@ async function placeHeld(dir, id, to, route, now, many = {}) {
 }
 async function releaseHeld(dir, route, now) {
   if (!(await readHeldFile(dir)).length) return;
+  const whose = await whoseNow(dir, route, now);
   await changeHeld(dir, now, async (entries) => {
     const keep = [];
     const paused = /* @__PURE__ */ new Map();
@@ -2604,9 +2669,14 @@ async function releaseHeld(dir, route, now) {
     };
     let released = 0;
     for (const entry of entries) {
+      const is = !entry.whole && comesBack(entry) ? whose(entry.as, entry.at) : "own";
+      if (is !== "own") {
+        keep.push(is === "other" ? { ...entry, why: "no_route", queued: true } : entry);
+        continue;
+      }
       if (route && released < HELD_RELEASE_MAX && !entry.whole && comesBack(entry) && entry.dest && !tooOld(entry.row, now) && (entry.retry ?? 0) <= now) {
         const place = route.places.find((one2) => one2.slug === entry.dest);
-        if ((entry.dest === route.here || place?.reached) && !await pausedFor(entry.pauseKeys) && await spoolRow(dir, entry.row, entry.pauseKeys, entry.dest, { at: entry.at })) {
+        if ((entry.dest === route.here || place?.reached) && !await pausedFor(entry.pauseKeys) && await spoolRow(dir, entry.row, entry.pauseKeys, entry.dest, { at: entry.at }, void 0, false, entry.as)) {
           released += 1;
           continue;
         }
@@ -2632,7 +2702,7 @@ function parse2(lines) {
       if (typeof entry?.drop === "string" && typeof entry.count === "number") bump3(entry.drop, entry.count);
       else if (entry?.row?.type && Array.isArray(entry.pauseKeys)) rows.push(entry);
       else if (typeof entry?.usage?.client_session === "string" && Array.isArray(entry.pauseKeys)) {
-        const key = JSON.stringify([entry.usage.client_session, entry.dest]);
+        const key = JSON.stringify([entry.usage.client_session, entry.dest, entry.as]);
         const prior = usage.get(key);
         const stands = prior ? newerUsage(prior, entry) : entry;
         const other = stands === prior ? entry.usage : prior?.usage;
@@ -2640,7 +2710,8 @@ function parse2(lines) {
         usage.set(key, stands);
       } else if (typeof entry?.live?.client_session === "string" && typeof entry.live.at === "number" && Array.isArray(entry.pauseKeys)) {
         const key = `${entry.live.client_session}
-${entry.live.agent_id ?? ""}`;
+${entry.live.agent_id ?? ""}
+${entry.as ?? ""}`;
         const was = live.get(key);
         if (!was || was.live.at <= entry.live.at) live.set(key, entry);
       } else bump3("corrupt", 1);
@@ -2782,23 +2853,31 @@ async function flush(dir, transport2, now, options = {}) {
   const keep = [];
   const screen2 = textScreen(listed3);
   const totals = [];
-  for (const entry of parsed.usage) if (!await isPaused(dir, entry.pauseKeys, now)) totals.push({ ...entry, usage: await screenUsage(dir, entry.usage, screen2) });
+  const whose = await whoseNow(dir, opts.route, now);
+  const unread = [];
+  for (const entry of parsed.usage) {
+    const is = whose(entry.as, entry.at ?? now);
+    if (is === "unread") unread.push(entry);
+    else if (is === "other") parsed.drops.usage_held = (parsed.drops.usage_held ?? 0) + 1;
+    else if (!await isPaused(dir, entry.pauseKeys, now)) totals.push({ ...entry, usage: await screenUsage(dir, entry.usage, screen2) });
+  }
   const states = [];
   let liveSupported = !parsed.live.length || !await liveHeldForServer(dir, now);
   if (liveSupported) {
-    for (const entry of parsed.live) if (!await isPaused(dir, entry.pauseKeys, now)) states.push({ ...entry, live: await screenLive(dir, entry.live, screen2) });
+    for (const entry of parsed.live) if (whose(entry.as, entry.live.at) === "own" && !await isPaused(dir, entry.pauseKeys, now)) states.push({ ...entry, live: await screenLive(dir, entry.live, screen2) });
   }
   let pending2 = parsed.drops;
   const again = [];
   const refused = [];
   const unkept = [];
   const queued = promptsFirst(latestReplies(answeredOnly(parsed.rows)));
-  const prompted = new Set(queued.flatMap(({ row }) => row.type === "prompt" ? [row.client_prompt_id] : []));
-  const unprompted = ({ row }) => row.type === "reply" && !prompted.has(row.client_prompt_id);
   const asked = new Set(queued.filter((entry) => stillAsking(entry.asking, now)).map((entry) => entry.row.client_prompt_id));
-  const waits = (entry) => asked.has(entry.row.client_prompt_id) || entry.early !== void 0 && unprompted(entry) && entry.early.next > now && entry.early.next <= now + EARLY_MS.at(-1);
-  const waiting = queued.filter(waits);
-  if (waiting.length) await append(dir, waiting);
+  const others = new Set(queued.filter((entry) => !asked.has(entry.row.client_prompt_id) && whose(entry.as, entry.held ?? entry.row.at) === "other"));
+  const prompted = new Set(queued.flatMap((entry) => entry.row.type === "prompt" && !others.has(entry) ? [entry.row.client_prompt_id] : []));
+  const unprompted = ({ row }) => row.type === "reply" && !prompted.has(row.client_prompt_id);
+  const waits = (entry) => asked.has(entry.row.client_prompt_id) || whose(entry.as, entry.held ?? entry.row.at) === "unread" || entry.early !== void 0 && unprompted(entry) && entry.early.next > now && entry.early.next <= now + EARLY_MS.at(-1);
+  const waiting = queued.filter((entry) => !others.has(entry) && waits(entry));
+  if (waiting.length || unread.length) await append(dir, [...waiting, ...unread]);
   const queuedAs = /* @__PURE__ */ new Map();
   const judged = (row, words, was = queuedAs.get(row) ?? row) => {
     const out = screenRow(was, words) && screenRow(row, words);
@@ -2806,7 +2885,7 @@ async function flush(dir, transport2, now, options = {}) {
     return out;
   };
   for (const entry of queued) {
-    if (waits(entry)) continue;
+    if (others.has(entry) || waits(entry)) continue;
     const row = judged(remasked(entry.row), screen2, entry.row);
     if (!row) pending2.never_send = (pending2.never_send ?? 0) + 1;
     else if (await isPaused(dir, entry.pauseKeys, now)) {
@@ -2943,7 +3022,7 @@ async function flush(dir, transport2, now, options = {}) {
       }
     } catch (error) {
       if (!mine && error instanceof Error && UNREACHED.test(error.message)) {
-        await holdRows(dir, queue.flat().map((entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, why: "reach_off", at: entry.held ?? now, ...dest ? { dest } : {}, ...entry.held ? { retry: now + HELD_RETRY_MS } : {} })));
+        await holdRows(dir, queue.flat().map((entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, why: "reach_off", at: entry.held ?? now, ...entry.as ? { as: entry.as } : {}, ...dest ? { dest } : {}, ...entry.held ? { retry: now + HELD_RETRY_MS } : {} })));
         queue.length = 0;
       }
     }
@@ -2951,8 +3030,9 @@ async function flush(dir, transport2, now, options = {}) {
     heldRows += queue.flat().length;
     back.push(...queue.flat(), ...usage, ...live);
   }
-  const heldAgain = (entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, at: entry.held ?? now });
+  const heldAgain = (entry) => ({ row: entry.row, pauseKeys: entry.pauseKeys, at: entry.held ?? now, ...entry.as ? { as: entry.as } : {} });
   await holdRows(dir, [
+    ...[...others].map((entry) => ({ ...heldAgain(entry), why: "no_route", queued: true, ...entry.dest ? { dest: entry.dest } : {} })),
     ...again.map((entry) => ({ ...heldAgain(entry), why: "reach_off", dest: entry.dest ?? here ?? "", retry: now + HELD_RETRY_MS })),
     ...refused.map((entry) => ({ ...heldAgain(entry), why: "unsure", refused: true, ...entry.dest ? { dest: entry.dest } : {} })),
     ...unkept.map((entry) => ({ ...heldAgain(entry), why: "unsure", ...entry.dest ? { dest: entry.dest } : {} }))
@@ -3236,7 +3316,8 @@ async function readCredentials(dir) {
   return parsed && typeof parsed.url === "string" ? parsed : null;
 }
 var save = (dir, credentials) => writeAtomic(join7(dir, FILE), JSON.stringify(credentials));
-async function saveSignIn(dir, credentials) {
+async function saveSignIn(dir, made) {
+  const credentials = { ...made, since: Date.now() };
   if (!await withLock(join7(dir, LOCK3), Date.now(), () => save(dir, credentials).then(() => true), void 0, { patienceMs: 15e3 })) await save(dir, credentials);
 }
 var plainFailure = (error, url) => {
@@ -3252,8 +3333,19 @@ var reach2 = (fetcher, url, init) => fetcher(url, init).catch((error) => {
 });
 var form = (fetcher, url, body) => reach2(fetcher, url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(1e4), headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(body) });
 var removeCredentials = async (dir) => {
-  await withLock(join7(dir, LOCK3), Date.now(), () => rm6(join7(dir, FILE), { force: true }));
+  const path = join7(dir, FILE);
+  const off = () => rm6(path, { force: true, maxRetries: 5, retryDelay: 50 });
+  const gone = async () => {
+    await off();
+    if (!await dropUnfinished(path)) throw new Error(`a sign-in half written in ${dir} could not be removed. Try again`);
+    await off();
+    return true;
+  };
+  if (!await withLock(join7(dir, LOCK3), Date.now(), gone, void 0, { patienceMs: 15e3 })) await gone();
+  const left2 = await stat5(path).then(() => true, (error) => error.code !== "ENOENT");
+  if (left2) throw new Error(`the sign-in in ${dir} could not be removed: delete ${FILE} there by hand`);
 };
+var saveOver = (dir, next, owns) => writeAtomic(join7(dir, FILE), JSON.stringify(next), async () => await owns() && (await readCredentials(dir))?.client_id === next.client_id);
 async function accessToken(dir, now, fetcher = fetch) {
   const fresh2 = (credentials) => credentials?.access_token && credentials.expires_at - EXPIRY_MARGIN_MS > now ? credentials.access_token : null;
   const held = await readCredentials(dir);
@@ -3262,8 +3354,7 @@ async function accessToken(dir, now, fetcher = fetch) {
   if (valid) return valid;
   return withLock(join7(dir, LOCK3), now, async (owns) => {
     const saveRefresh = async (next) => {
-      const stands = async () => await owns() && (await readCredentials(dir))?.client_id === next.client_id;
-      const written = await writeAtomic(join7(dir, FILE), JSON.stringify(next), stands);
+      const written = await saveOver(dir, next, owns);
       if (!written) await recordDrop(dir, "auth_busy").catch(() => void 0);
       return written;
     };
@@ -3284,9 +3375,9 @@ async function accessToken(dir, now, fetcher = fetch) {
   });
 }
 async function dropAccessToken(dir) {
-  await withLock(join7(dir, LOCK3), Date.now(), async () => {
+  await withLock(join7(dir, LOCK3), Date.now(), async (owns) => {
     const held = await readCredentials(dir);
-    if (held) await save(dir, { ...held, access_token: null, expires_at: 0 });
+    if (held) await saveOver(dir, { ...held, access_token: null, expires_at: 0 }, owns);
   });
 }
 var getJson = async (fetcher, url) => {
@@ -3342,7 +3433,7 @@ async function connect(options) {
   const now = options.now ?? Date.now;
   const scope = options.scope ?? SCOPE;
   const endpoints = await discover(fetcher, options.url);
-  const state = b64url(randomBytes(16));
+  const state = b64url(randomBytes2(16));
   const { server, port, callback } = await listen(state);
   try {
     const redirect = `http://127.0.0.1:${port}/callback`;
@@ -3355,7 +3446,7 @@ async function connect(options) {
     });
     if (!registered.ok) throw new Error(`could not register: ${registered.status}`);
     const { client_id: clientId } = await registered.json();
-    const verifier = b64url(randomBytes(32));
+    const verifier = b64url(randomBytes2(32));
     const query = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -3414,8 +3505,8 @@ async function connectDevice(options) {
     });
     if (!registered.ok) throw new Error(`could not register: ${registered.status}`);
     const { client_id: clientId } = await registered.json();
-    const verifier = b64url(randomBytes(32));
-    const state = b64url(randomBytes(16));
+    const verifier = b64url(randomBytes2(32));
+    const state = b64url(randomBytes2(16));
     const query = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -3480,7 +3571,7 @@ async function connectDevice(options) {
 
 // src/agent-source.ts
 import { execFile } from "node:child_process";
-import { readdir as readdir4, readFile as readFile8, readlink, stat as stat5 } from "node:fs/promises";
+import { readdir as readdir4, readFile as readFile8, readlink, stat as stat6 } from "node:fs/promises";
 import { join as join8 } from "node:path";
 var WALK = 16;
 var LOOKUP_MS = 4e3;
@@ -3634,8 +3725,8 @@ async function linuxArgs(kind = "claude", from = process.ppid, proc = PROC) {
   const above = [];
   for (let step = 0; step < WALK && pid > (found2 ? 1 : 0); step += 1) {
     const cmdline = await proc.file(`/proc/${pid}/cmdline`);
-    const stat12 = await proc.file(`/proc/${pid}/stat`);
-    if (cmdline === null || stat12 === null) return found2 && { args: found2, nested: nestedIn(kind, above) || void 0, app: above[0] === "app" };
+    const stat14 = await proc.file(`/proc/${pid}/stat`);
+    if (cmdline === null || stat14 === null) return found2 && { args: found2, nested: nestedIn(kind, above) || void 0, app: above[0] === "app" };
     const args = cmdline.split("\0").filter((arg, index, all) => arg || index < all.length - 1);
     const is = isClaude(args) ? "claude" : isCodex(args) ? found2 && await isLauncher(pid, args, proc) ? "wrapper" : "codex" : EDITOR.test(args[0] ?? "") ? "app" : "other";
     if (found2) above.push(is);
@@ -3645,7 +3736,7 @@ async function linuxArgs(kind = "claude", from = process.ppid, proc = PROC) {
       const window = kind === "codex" || takesStream(args) || TTY.test(input ?? "") && TTY.test(output ?? "");
       outside2 = environ !== null && !INSIDE.test(environ) && window;
     }
-    pid = Number(stat12.slice(stat12.lastIndexOf(")") + 2).split(" ")[1]);
+    pid = Number(stat14.slice(stat14.lastIndexOf(")") + 2).split(" ")[1]);
   }
   if (!found2) return null;
   const app = above.indexOf("app");
@@ -3787,7 +3878,7 @@ async function unixTerminals() {
   if (process.platform === "linux") {
     const names = await readdir4("/proc").catch(() => null);
     if (!names) return null;
-    const own = await Promise.all(names.filter((name) => /^\d+$/.test(name)).map(async (name) => (await stat5(`/proc/${name}`).catch(() => null))?.uid === uid ? [Number(name)] : []));
+    const own = await Promise.all(names.filter((name) => /^\d+$/.test(name)).map(async (name) => (await stat6(`/proc/${name}`).catch(() => null))?.uid === uid ? [Number(name)] : []));
     return linuxTerminals(own.flat());
   }
   const out = await run("/bin/ps", ["-axww", "-o", "pid=,ppid=,uid=,tty=,args="]);
@@ -3916,7 +4007,7 @@ var flagValues = (flags2, name) => flags2.flatMap((flag2, index) => flag2 === na
 
 // src/hook.ts
 import { execFile as execFile3 } from "node:child_process";
-import { createHash as createHash6, createHmac as createHmac3, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash6, createHmac as createHmac3, randomBytes as randomBytes3 } from "node:crypto";
 
 // ../domain/src/repos.ts
 var MAX_REMOTE = 300;
@@ -3942,12 +4033,12 @@ function cleanRemote(raw) {
 }
 
 // src/hook.ts
-import { mkdir as mkdir9, readdir as readdir8, readFile as readFile14, rm as rm9, stat as stat10, writeFile as writeFile5 } from "node:fs/promises";
+import { mkdir as mkdir9, readdir as readdir8, readFile as readFile14, rm as rm9, stat as stat11, writeFile as writeFile5 } from "node:fs/promises";
 import { basename as basename2, join as join15 } from "node:path";
 
 // src/mid-turn.ts
 import { createReadStream } from "node:fs";
-import { stat as stat6 } from "node:fs/promises";
+import { stat as stat7 } from "node:fs/promises";
 var MID_TURN_READ_BYTES = 64 * 1024 * 1024;
 var ID = /^[\w-]{1,128}$/;
 var MARK = Buffer.from('"queued_command"');
@@ -3976,7 +4067,7 @@ function midTurnOf(line) {
   return { id, text: text2, at: Number.isFinite(at) ? at : null, ...typeof cwd === "string" && cwd ? { cwd } : {} };
 }
 async function readMidTurn(path, from, limit = MID_TURN_READ_BYTES) {
-  const size = await stat6(path).then((info) => info.isFile() ? info.size : -1, (error) => error.code === "ENOENT" ? -1 : -2);
+  const size = await stat7(path).then((info) => info.isFile() ? info.size : -1, (error) => error.code === "ENOENT" ? -1 : -2);
   if (size < 0) return { messages: [], next: from, whole: size === -1 };
   const start = Number.isInteger(from) && from >= 0 && from <= size ? from : 0;
   if (start === size) return { messages: [], next: start, whole: true };
@@ -4003,7 +4094,7 @@ async function readMidTurn(path, from, limit = MID_TURN_READ_BYTES) {
 
 // src/usage.ts
 import { createReadStream as createReadStream2 } from "node:fs";
-import { readdir as readdir5, readFile as readFile9, stat as stat7 } from "node:fs/promises";
+import { readdir as readdir5, readFile as readFile9, stat as stat8 } from "node:fs/promises";
 import { join as join9 } from "node:path";
 import { createInterface } from "node:readline";
 var IDLE_GAP_MS = 5 * 6e4;
@@ -4015,7 +4106,7 @@ var MODEL = /^[\w.:[\]-]{1,64}$/;
 var STAMP = /"timestamp":"([^"]{10,40})"/;
 var num = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 var sizeOk = async (path) => {
-  const size = await stat7(path).then((info) => info.isFile() ? info.size : -1, () => -1);
+  const size = await stat8(path).then((info) => info.isFile() ? info.size : -1, () => -1);
   return size >= 0 && size <= MAX_LOG_BYTES;
 };
 async function readClaudeLog(path, messages2, minutes, calls, fork) {
@@ -4060,7 +4151,7 @@ async function subagentLogsRead(path, cap = MAX_SUBAGENT_LOGS, budget = MAX_SUBA
   const names = (await readdir5(dir).catch(() => [])).filter((name) => name.endsWith(".jsonl"));
   const files = [];
   for (const name of names) {
-    const info = await stat7(join9(dir, name)).catch(() => null);
+    const info = await stat8(join9(dir, name)).catch(() => null);
     if (info?.isFile() && info.size <= MAX_LOG_BYTES) files.push({ path: join9(dir, name), at: info.birthtimeMs || info.mtimeMs, size: info.size });
   }
   files.sort((a, b) => a.at - b.at || a.path.localeCompare(b.path));
@@ -4235,7 +4326,7 @@ var sumByModel = (rows) => {
 };
 async function readMeta(log, descriptions) {
   const path = `${log.slice(0, -".jsonl".length)}.meta.json`;
-  const raw = await stat7(path).then((info) => info.isFile() && info.size <= 64 * 1024 ? readFile9(path, "utf8") : "", () => "");
+  const raw = await stat8(path).then((info) => info.isFile() && info.size <= 64 * 1024 ? readFile9(path, "utf8") : "", () => "");
   let meta = {};
   try {
     const parsed = JSON.parse(raw);
@@ -4343,11 +4434,11 @@ async function readCodexUsage(path, session, hookModel = null) {
 
 // src/track.ts
 import { readFileSync } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile10, stat as stat9 } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile10, stat as stat10 } from "node:fs/promises";
 import { join as join11 } from "node:path";
 
 // src/nudge.ts
-import { mkdir as mkdir5, open as open3, stat as stat8 } from "node:fs/promises";
+import { mkdir as mkdir5, open as open3, stat as stat9 } from "node:fs/promises";
 import { join as join10 } from "node:path";
 var FILE2 = "nudge.json";
 var MAX_BYTES = 4 * 1024 * 1024;
@@ -4412,7 +4503,7 @@ function unpushedReport(log, cwd) {
 async function reportLine(path, cwd) {
   if (typeof path !== "string" || !path.endsWith(".jsonl")) return null;
   try {
-    const info = await stat8(path);
+    const info = await stat9(path);
     if (!info.isFile() || !info.size) return null;
     const file = await open3(path, "r");
     try {
@@ -4509,21 +4600,21 @@ async function handleTrack(mode, input, deps) {
     plugin && mode === "stop" ? pageLine(input, plugin.report ?? reportLine) : null
   ]);
   if (!count && !page || await plugin?.unattended?.()) return null;
-  const report = `report:${session}`;
+  const report2 = `report:${session}`;
   await mkdir6(dataDir2, { recursive: true }).catch(() => void 0);
   const prompt = [input.prompt_id, input.turn_id].find((id) => typeof id === "string") ?? await deps.lastPrompt?.(session);
-  const size = typeof input.transcript_path === "string" ? await stat9(input.transcript_path).then((info) => info.size, () => 0) : 0;
+  const size = typeof input.transcript_path === "string" ? await stat10(input.transcript_path).then((info) => info.size, () => 0) : 0;
   const lines = await withLock(join11(dataDir2, "track.lock"), Date.now(), async () => {
     const marks = await readMarks(dataDir2);
     const place = count && Number(marks[session] ?? 0) < count.total ? count : null;
-    const push = marks[report] ? null : page;
+    const push = marks[report2] ? null : page;
     if (!place && !push) return [];
     const mark = (key, value) => {
       delete marks[key];
       marks[key] = value;
     };
     if (place) mark(session, place.total);
-    if (push) mark(report, 1);
+    if (push) mark(report2, 1);
     if (prompt) mark(`held:${session}`, prompt);
     if (prompt && size) mark(`log:${session}`, size);
     else delete marks[`log:${session}`];
@@ -5137,7 +5228,7 @@ var KEPT2 = "kept";
 var PASSED = "passed";
 async function holdStart(dir, session, turn) {
   const seen = Date.now();
-  const file = replyFile(dir, session, turn).replace(/reply$/, `${seen}.${randomBytes2(6).toString("hex")}.filing`);
+  const file = replyFile(dir, session, turn).replace(/reply$/, `${seen}.${randomBytes3(6).toString("hex")}.filing`);
   const write2 = (text2) => writeFile5(file, text2, { mode: 384 });
   const inState = () => patchSession(dir, session, (now) => ({ keptBack: Math.max(Number(now.keptBack ?? 0), seen) })).catch(() => void 0);
   await mkdir9(join15(dir, "sessions"), { recursive: true, mode: 448 }).then(() => write2("")).catch(inState);
@@ -5163,7 +5254,7 @@ async function holdsOf(dir, session, turn) {
     if (!name.startsWith(lead) || !name.endsWith(".filing")) continue;
     const file = join15(dir, "sessions", name);
     const word = await readFile14(file, "utf8").catch(orGone);
-    const info = await stat10(file).catch(orGone);
+    const info = await stat11(file).catch(orGone);
     if (word !== null && info) found2.push({ file, seen: Number(/\.(\d+)\.[0-9a-f]+\.filing$/.exec(name)?.[1] ?? 0), word, age: Date.now() - info.mtimeMs });
   }
   return found2;
@@ -5179,6 +5270,8 @@ var NEVER_SEND_COMMAND = /^\s*\/(?:commonrig:)?(?:never-send|names)\b|helper\.mj
 var PAUSE_COMMAND = /^\s*\/commonrig:(pause|resume)\b([^\n]*)\s*$/;
 var MODEL2 = /^[\w.:[\]-]{1,64}$/;
 var INSTALL_KEY = /^[0-9a-f]{64}$/;
+var UNTOLD = "untold";
+var SIGN_IN = /^[0-9a-f]{32}$/;
 var str2 = (value) => typeof value === "string" && value ? value : null;
 var shaped2 = (value, shape) => {
   const text2 = str2(value);
@@ -5189,7 +5282,7 @@ async function installKey(dir) {
   const file = join15(dir, "install.key");
   const existing = await readFile14(file, "utf8").catch(() => "");
   if (INSTALL_KEY.test(existing)) return existing;
-  await writeAtomic(file, randomBytes2(32).toString("hex"));
+  await writeAtomic(file, randomBytes3(32).toString("hex"));
   return readFile14(file, "utf8");
 }
 var git = (cwd, args) => new Promise((resolve6) => {
@@ -5247,6 +5340,8 @@ function salvageSession(text2) {
       } else if (key === "dest" || key === "lastDest" || key === "startedIn") {
         if (typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value)) state[key] = value;
       } else if (key === "heldUsage" && value === true) state.heldUsage = true;
+      else if (key === "under" && (value === "" || shaped2(value, SIGN_IN))) state.under = value;
+      else if (key === "unders" && Array.isArray(value)) state.unders = value.filter((one2) => shaped2(one2, SIGN_IN));
       else if (key === "keptBack" && value) state.keptBack = Number(value) || 1;
       else if (key === "skipped" && shaped2(value, SESSION_ID)) state.skipped = value;
     } catch {
@@ -5280,7 +5375,7 @@ async function readSession(dir, session) {
 var lastPrompt = async (dir, session) => (await readSession(dir, session)).promptId;
 async function sessionStamp(file) {
   try {
-    const info = await stat10(file);
+    const info = await stat11(file);
     return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
     if (error.code === "ENOENT") return null;
@@ -5342,7 +5437,7 @@ async function pruneSessions(dir, now) {
   const folder = join15(dir, "sessions");
   for (const name of await readdir8(folder)) {
     const file = join15(folder, name);
-    const modified = await stat10(file).then((info) => info.mtimeMs, () => now);
+    const modified = await stat11(file).then((info) => info.mtimeMs, () => now);
     if (now - modified > SESSION_MAX_AGE_MS) await rm9(file, { force: true }).catch(() => void 0);
   }
   await sweepTemps(dir, now);
@@ -5352,8 +5447,8 @@ var TEMP_MAX_AGE_MS = 24 * 60 * 6e4;
 async function sweepTemps(dir, now) {
   for (const name of (await readdir8(dir)).filter((one2) => TEMP.test(one2))) {
     const file = join15(dir, name);
-    const modified = await stat10(file).then((info) => info.mtimeMs, () => now);
-    if (now - modified > TEMP_MAX_AGE_MS && await stat10(join15(dir, name.replace(/\.[0-9a-f-]{36}\.tmp$/, ""))).then(() => true, () => false)) await rm9(file, { force: true }).catch(() => void 0);
+    const modified = await stat11(file).then((info) => info.mtimeMs, () => now);
+    if (now - modified > TEMP_MAX_AGE_MS && await stat11(join15(dir, name.replace(/\.[0-9a-f-]{36}\.tmp$/, ""))).then(() => true, () => false)) await rm9(file, { force: true }).catch(() => void 0);
   }
 }
 var pathKey = (path, key) => {
@@ -5393,14 +5488,16 @@ async function currentRoute(deps) {
   if (!known) return null;
   const cached = await readRoute(deps.dataDir);
   const by = await signedInAs(deps.dataDir);
-  if (deps.transport?.route && (!cached || !usable(cached, by, now) || now - cached.at > ROUTE_FRESH_MS || cached.at > now)) {
+  if (deps.transport?.route && (!cached || !usable(cached, by, now) || cached.mine === void 0 || now - cached.at > ROUTE_FRESH_MS || cached.at > now)) {
     const asked = deps.transport.route();
     const text2 = await Promise.race([asked, new Promise((resolve6) => setTimeout(() => resolve6(null), ROUTE_WAIT_MS).unref())]).catch(() => null);
     const read4 = text2 ? parseRoute(text2, now) : null;
     if (read4) {
       if (cached && !await noteHeld(deps.dataDir, cached, now).catch(() => true)) return null;
       const repos = rememberRepos(known, read4);
-      const fresh2 = { ...read4, gone: repos.gone, by: by ?? "" };
+      const mine = by && read4.person ? await noteSignIn(deps.dataDir, by, read4.person).catch(() => void 0) : [];
+      const since = by ? (await readCredentials(deps.dataDir))?.since : void 0;
+      const fresh2 = { ...read4, gone: repos.gone, by: by ?? "", ...mine ? { mine } : {}, ...since === void 0 ? {} : { since } };
       await writeRoute(deps.dataDir, fresh2, repos).catch(() => void 0);
       await noteHeld(deps.dataDir, fresh2, now).catch(() => void 0);
       return fresh2;
@@ -5414,21 +5511,22 @@ function saidOn(row, said2, place) {
 }
 var away = (context) => ({ ...noWork(context), cwd_label: null, repo_hash: null, repo_dirs: void 0 });
 async function fileMessage(dataDir2, raw, screenedText, context, source, key, where2, deps, how = {}) {
+  const under2 = how.under === void 0 ? await signedInAs(dataDir2) : how.under;
+  const nobodys = how.under === null && await signedInAs(dataDir2) !== null;
   if (!deps.routing) {
     const home2 = context.work_home ? (await readRoute(dataDir2).catch(() => null))?.here : void 0;
     const row2 = await promptRowOf(dataDir2, raw, screenedText, workFor(context, home2, home2), source, key, how);
-    await spoolRow(dataDir2, row2, where2.pauseKeys, void 0, void 0, how.asking);
-    return { dest: void 0, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row2, said2, (one2) => workFor(one2, home2, home2)), where2.pauseKeys) };
+    await spoolRow(dataDir2, row2, where2.pauseKeys, void 0, void 0, how.asking, false, under2);
+    return { dest: void 0, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row2, said2, (one2) => workFor(one2, home2, home2)), where2.pauseKeys, void 0, void 0, void 0, false, under2) };
   }
-  const under2 = how.under === void 0 ? await signedInAs(dataDir2) : how.under;
   const read4 = how.route ?? await currentRoute(deps);
-  const route = read4 && under2 !== null && !how.route && read4.by !== under2 ? null : read4;
+  const route = read4 && !how.route && (nobodys || under2 !== null && !isMine(read4, under2)) ? null : read4;
   const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
   const at = how.heldAt ?? deps.now();
   const named = how.privateName === true || await privateIn(dataDir2, raw);
   const rowOf = (rawText, text2, ctx) => promptRowOf(dataDir2, rawText, text2, ctx, source, key, how, named);
   const spooled = async (row2, dest) => {
-    const queued = await spoolRow(dataDir2, row2, where2.pauseKeys, dest, how.must ? { at } : void 0, how.asking, true);
+    const queued = await spoolRow(dataDir2, row2, where2.pauseKeys, dest, how.must ? { at } : void 0, how.asking, true, under2);
     if (!queued && how.must) throw new Error("spool_full");
     return queued;
   };
@@ -5436,7 +5534,7 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
     const row2 = await rowOf(raw, screenedText, ctx);
     const said2 = { why, ...known ? saidBy(known, where2, [raw, screenedText, row2.text], full2) : null, ...route && (full2 !== void 0 || why === "reach_off") ? { typed: true } : {} };
     const kept = said2.why === "repo_in_several" ? away(row2) : row2;
-    const as = known ? null : under2;
+    const as = under2 ?? (nobodys ? void 0 : known?.by);
     await holdRow(dataDir2, { row: kept, pauseKeys: where2.pauseKeys, ...said2, at, whole: true, ...as ? { as } : {}, ...named2, ...how.asking ? { asking: how.asking } : {}, where: where2.local });
     return { held: said2.why, settle: (said3) => settleHeld(dataDir2, row2.client_prompt_id, deps.now(), (one2, now) => saidOn(one2, said3, ctx === context && now !== "mixed" && now !== "repo_in_several" ? (same) => same : noWork)) };
   };
@@ -5448,7 +5546,7 @@ async function fileMessage(dataDir2, raw, screenedText, context, source, key, wh
   const sent = screened ?? (row.text === null ? null : namedElsewhere(row.text, session, route.places));
   if (!typed && !sent) {
     if (!await spooled(row, session)) return holdWhole("no_route", route, context, void 0, session);
-    return { dest: session, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row, said2, (one2) => workFor(one2, session, route.here)), where2.pauseKeys, session) };
+    return { dest: session, settle: async (said2) => void await spoolRow(dataDir2, saidOn(row, said2, (one2) => workFor(one2, session, route.here)), where2.pauseKeys, session, void 0, void 0, false, under2) };
   }
   const by = await unlisted(dataDir2, sent ?? { ...typed, word: null });
   await countHeld(dataDir2, at);
@@ -5474,7 +5572,7 @@ function saidBy(route, where2, texts, kept) {
 }
 var noteHeld = (dataDir2, route, now) => relabelHeld(dataDir2, now, (entry) => {
   if (!entry.whole || !entry.where || entry.why === "mixed" || entry.why === "repo_in_several" || entry.row.split || entry.gone || entry.why === "reach_off" && !entry.dest) return null;
-  if (!entry.dest && (entry.here ? entry.here !== route.here : foreign(entry, route))) return null;
+  if (foreign(entry, route) || !entry.dest && entry.here && entry.here !== route.here) return null;
   const said2 = saidBy(route, { local: entry.where }, [entry.row.text], entry.dest);
   const ruled = destinationFor(route, entry.where.cwd, entry.where.remote, normaliseRemote2);
   const other = entry.dest && entry.dest !== route.here ? entry.dest : void 0;
@@ -5487,7 +5585,7 @@ var noteHeld = (dataDir2, route, now) => relabelHeld(dataDir2, now, (entry) => {
   if (why === entry.why && dest === entry.dest && elsewhere === entry.elsewhere && here === entry.here) return null;
   return { why, ...here ? { here } : {}, ...dest ? { dest } : {}, ...elsewhere ? { elsewhere } : {}, ...why === "repo_in_several" ? { row: away(entry.row) } : {} };
 });
-var foreign = (entry, route) => !entry.dest && !entry.here && (entry.as ?? "") !== (route.by ?? "");
+var foreign = (entry, route) => entry.as !== void 0 ? !isMine(route, entry.as) : !entry.dest && !entry.here ? Boolean(route.by) : route.since !== void 0 && entry.at < route.since;
 function reachOffDest(route, where2) {
   const open4 = { ...route, places: route.places.map((place) => ({ ...place, reached: true })) };
   const decided = destinationFor(open4, where2.local.cwd, where2.local.remote, normaliseRemote2);
@@ -5529,7 +5627,7 @@ async function refileHeld(deps, key) {
     try {
       const context = { client_prompt_id: row.client_prompt_id, client_session: row.client_session, harness: row.harness, repo_hash: row.repo_hash, ...row.repo_dirs ? { repo_dirs: row.repo_dirs } : {}, cwd_label: row.cwd_label, model: row.model, at: row.at, ...row.work_item ? { work_item: row.work_item } : {}, ...row.work_request ? { work_request: row.work_request } : {}, ...row.work_home ? { work_home: row.work_home } : {} };
       const where2 = { pauseKeys: entry.pauseKeys, local: entry.where ?? { cwd: "", remote: null }, context };
-      const how = { ...row.entrypoint ? { entrypoint: row.entrypoint } : {}, ...row.inbound ? { inbound: true } : {}, ...row.private_name ? { privateName: true } : {}, heldAt: entry.at, must: true, route };
+      const how = { ...row.entrypoint ? { entrypoint: row.entrypoint } : {}, ...row.inbound ? { inbound: true } : {}, ...row.private_name ? { privateName: true } : {}, heldAt: entry.at, must: true, route, under: route.by || null };
       const source = row.said_by ?? "person";
       const decided = destinationFor(route, where2.local.cwd, where2.local.remote, normaliseRemote2);
       const moved2 = !("dest" in decided) || movedOn(route, entry, decided.dest);
@@ -5599,12 +5697,17 @@ ${prompt}`).digest("hex").slice(0, 32);
   const promptId = deps.harness === "codex" ? await turnPrompt(dataDir2, session, given, prompt, key) : given;
   return filePrompt(input, session, key, deps, running, { state, prompt, typedAt, under: under2, given, promptId, joined: promptId !== given, hold });
 }
+var typedBy = (now, under2) => {
+  const known = now.unders ?? (now.under ? [now.under] : []);
+  return { unders: under2 && !known.includes(under2) ? [...known, under2] : known };
+};
 async function filePrompt(input, session, key, deps, running, { state, prompt, typedAt, under: under2, given, promptId, joined: joined2, hold }) {
   const { dataDir: dataDir2 } = deps;
+  const signed3 = (now) => typedBy(now, under2);
   const skip = async (reason2) => {
     const back2 = reason2 === "never_send" || reason2 === "paused";
-    if (!joined2) await patchSession(dataDir2, session, () => ({ promptId: void 0, skipped: promptId }));
-    else if (back2) await noReply(dataDir2, session, given);
+    if (!joined2 || back2) await patchSession(dataDir2, session, (now) => ({ ...joined2 ? {} : { promptId: void 0, skipped: promptId, ...back2 ? { under: under2 ?? "" } : {} }, ...back2 ? signed3(now) : {} }));
+    if (joined2 && back2) await noReply(dataDir2, session, given);
     await (back2 ? hold.keep() : hold.release());
     await recordDrop(dataDir2, reason2);
   };
@@ -5648,7 +5751,7 @@ async function filePrompt(input, session, key, deps, running, { state, prompt, t
     return { launcher: walked2.launcher === true, launcherFor: walked2.launcher === true ? workKey(env) : void 0 };
   };
   await patchSession(dataDir2, session, (now) => {
-    if (joined2) return learnt(slow ? null : early);
+    if (joined2) return { ...learnt(slow ? null : early), ...signed3(now) };
     const lastDest = now.dest ?? now.lastDest;
     const moved2 = lastDest !== void 0 && routed.dest !== lastDest;
     const routedAt = routed.dest && (now.heldUsage || moved2) ? deps.now() : now.routedAt;
@@ -5656,7 +5759,8 @@ async function filePrompt(input, session, key, deps, running, { state, prompt, t
     return {
       promptId,
       ...routed,
-      under: under2 ?? void 0,
+      under: under2 ?? "",
+      ...signed3(now),
       // Never what a message seen after this one kept back
       ...back || Number(now.keptBack ?? 0) > hold.seen ? {} : { keptBack: void 0 },
       lastDest: routed.dest ?? lastDest,
@@ -5711,6 +5815,12 @@ function inboundOf(input) {
 }
 async function keepMidTurn(message, input, session, state, key, deps, said2, asking) {
   const { dataDir: dataDir2 } = deps;
+  const [by, since] = [await signedInAs(dataDir2), (await readCredentials(dataDir2).catch(() => null))?.since];
+  const early = since !== void 0 && message.at !== null && message.at < since;
+  const theirs = by !== null && since !== void 0 && message.at !== null && !early;
+  const doubted = !theirs && by !== null && since !== void 0 && (early && (state.under === void 0 || state.under === by) && (state.unders?.length ?? 0) < 2 || !await oneTypist(dataDir2, state));
+  const under2 = theirs ? by : doubted ? UNTOLD : state.under;
+  if (theirs && by !== state.under) await patchSession(dataDir2, session, (now) => typedBy(now, under2));
   const reason = dropReason(message.text, void 0, state.crons ?? [], key) ?? (PAUSE_COMMAND.test(message.text) ? "harness" : null);
   if (reason) return recordDrop(dataDir2, reason).then(() => null);
   const list2 = await readNeverSend(dataDir2);
@@ -5722,13 +5832,13 @@ async function keepMidTurn(message, input, session, state, key, deps, said2, ask
     const ended = await where(input, session, state, key, deps, list2);
     const files = state.dest ?? state.lastDest;
     const elsewhere = files !== void 0 && files !== (await readRoute(dataDir2))?.here;
-    if (ended.local.remote !== null || elsewhere || !await stat10(message.cwd).then(() => true, () => false)) {
+    if (ended.local.remote !== null || elsewhere || !await stat11(message.cwd).then(() => true, () => false)) {
       place.local.remote = REMOTE_UNKNOWN;
       place.pauseKeys = [.../* @__PURE__ */ new Set([...place.pauseKeys, ...ended.pauseKeys])];
     }
   }
   if (await isPaused(dataDir2, place.pauseKeys, deps.now()) || (await pausedStarts(dataDir2, place.pauseKeys))(message.at)) return back("paused");
-  return fileMessage(dataDir2, message.text, screened.text, { ...place.context, ...said2.work, client_prompt_id: message.id, at: message.at ?? place.context.at }, said2.source, key, place, deps, { entrypoint: said2.entrypoint, ...state.under === void 0 ? {} : { under: state.under }, ...asking === void 0 ? {} : { asking } });
+  return fileMessage(dataDir2, message.text, screened.text, { ...place.context, ...said2.work, client_prompt_id: message.id, at: message.at ?? place.context.at }, said2.source, key, place, deps, { entrypoint: said2.entrypoint, ...under2 === void 0 ? {} : { under: under2 || null }, ...asking === void 0 ? {} : { asking } });
 }
 var claudePid = (deps) => deps.harness === "codex" ? null : /^[1-9]\d{0,9}$/.exec((deps.env ?? process.env).CLAUDE_PID ?? "")?.[0] ?? null;
 var isRunning = (pid) => {
@@ -5850,10 +5960,17 @@ async function screenRun(run3, dataDir2, key) {
   const out = { ...name ? { name } : {}, ...run3.parent ? { parent: run3.parent } : {}, ...account ? { account } : {}, ...host ? { host } : {}, source: run3.source };
   return out.name || out.parent || out.account || out.host || run3.source === "lane-kit" || run3.source === "service" ? out : null;
 }
+async function oneTypist(dataDir2, { unders }) {
+  if (!unders || unders.length < 2) return true;
+  const rules = await readRoute(dataDir2).catch(() => null);
+  return rules?.mine !== void 0 && unders.every((one2) => isMine(rules, one2));
+}
+var typist = async (dataDir2, { under: under2 }) => under2 === "" && await signedInAs(dataDir2) !== null ? UNTOLD : under2;
 async function spoolTotals(input, session, state, key, deps) {
   const env = deps.env ?? process.env;
   const read4 = await (deps.usage ? deps.usage(input, session) : readUsage(input.transcript_path, session, { descriptions: env.COMMONRIG_AGENT_DESCRIPTIONS === "1" }));
   if (!read4) return;
+  if (!await oneTypist(deps.dataDir, state)) return recordDrop(deps.dataDir, "usage_held");
   const run3 = await screenRun(runIdentity(env, session, deps.harness), deps.dataDir, key);
   const { candidates: pauseKeys } = await repoKeys(str2(input.cwd) ?? "", key, deps.remote, deps.root);
   if (await isPaused(deps.dataDir, pauseKeys, deps.now())) return;
@@ -5869,13 +5986,13 @@ async function spoolTotals(input, session, state, key, deps) {
     return recordDrop(deps.dataDir, "usage_held");
   }
   const previous = shaped2(input.previous_session ?? input.session_id, SESSION_ID);
-  if (previous && previous !== session && await stat10(sessionFile(deps.dataDir, previous)).then(() => true, () => false)) {
+  if (previous && previous !== session && await stat11(sessionFile(deps.dataDir, previous)).then(() => true, () => false)) {
     totals.previous_session = previous;
   }
   const routedAt = deps.routing ? state.routedAt : void 0;
   const since = Math.max(resumed > (state.sentResume ?? 0) ? resumed : 0, routedAt ?? 0);
   if (since) totals.resumed_at = since;
-  if (!await spoolUsage(deps.dataDir, totals, pauseKeys, state.dest) || !since) return;
+  if (!await spoolUsage(deps.dataDir, totals, pauseKeys, state.dest, await typist(deps.dataDir, state)) || !since) return;
   await patchSession(deps.dataDir, session, (current) => {
     const consume = routedAt && current.dest === state.dest && current.routedAt === routedAt;
     const advance = resumed > (current.sentResume ?? 0);
@@ -5891,7 +6008,7 @@ async function spoolState(input, session, agent, state, key, deps, tool = null) 
   if (deps.routing && !held.dest) return;
   const run3 = await screenRun(runIdentity(deps.env ?? process.env, session, deps.harness), deps.dataDir, key);
   const named = tool && !(await namesHeld(deps.dataDir, [tool])).size ? tool : null;
-  await spoolLive(deps.dataDir, { client_session: session, agent_id: agent, state, ...named ? { tool: named } : {}, at: deps.now(), ...run3 ? { run: run3 } : {} }, pauseKeys, held.dest);
+  await spoolLive(deps.dataDir, { client_session: session, agent_id: agent, state, ...named ? { tool: named } : {}, at: deps.now(), ...run3 ? { run: run3 } : {} }, pauseKeys, held.dest, await typist(deps.dataDir, held));
 }
 async function onStop(input, session, key, deps) {
   const { dataDir: dataDir2 } = deps;
@@ -5907,13 +6024,14 @@ async function onStop(input, session, key, deps) {
     if (path) await spoolTotals({ ...input, transcript_path: parentLog(path) }, session, state, key, deps).catch(() => recordDrop(dataDir2, "usage_error"));
     return recordDrop(dataDir2, "subagent");
   }
-  await spoolTotals(input, session, state, key, deps).catch(() => recordDrop(dataDir2, "usage_error"));
   const turn = shaped2(input.prompt_id, SESSION_ID) ?? state.promptId;
   const settle = await keepMidTurns(input, session, key, deps, turn).catch(async () => {
     if (turn) await setReply(dataDir2, session, turn, null).catch(() => void 0);
     await recordDrop(dataDir2, "mid_turn_error");
     return null;
   });
+  const { unders } = await readSession(dataDir2, session).catch(() => state);
+  await spoolTotals(input, session, { ...state, unders }, key, deps).catch(() => recordDrop(dataDir2, "usage_error"));
   if (!settle && deps.routing) return recordDrop(dataDir2, "reply_of_split");
   const nudged = input.stop_hook_active === true && await takeNudgeHold(dataDir2, session, turn, str2(input.transcript_path));
   if (!nudged) await keepReply(input, session, state, key, deps);
@@ -5936,7 +6054,8 @@ async function keepReply(input, session, state, key, deps) {
   if (!screened.keep) return recordDrop(dataDir2, "never_send");
   const { context, pauseKeys } = await where(input, session, state, key, deps, list2);
   if (await isPaused(dataDir2, pauseKeys, deps.now())) return recordDrop(dataDir2, "paused");
-  await spoolRow(dataDir2, replyRow(screened.text, { ...context, client_prompt_id: promptId }, key), pauseKeys, replyTo ?? void 0);
+  const as = promptId === state.promptId || await oneTypist(dataDir2, state) ? state.under : UNTOLD;
+  await spoolRow(dataDir2, replyRow(screened.text, { ...context, client_prompt_id: promptId }, key), pauseKeys, replyTo ?? void 0, void 0, void 0, false, as);
 }
 function sessionStartFallback(input) {
   const session = conversationId(input);
@@ -6289,7 +6408,7 @@ async function promptsUnheard(dataDir2, session) {
 
 // src/put.ts
 import { execFile as execFile4 } from "node:child_process";
-import { randomBytes as randomBytes3 } from "node:crypto";
+import { randomBytes as randomBytes4 } from "node:crypto";
 import { readFile as readFile15, rm as rm10 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join16 } from "node:path";
@@ -6323,12 +6442,29 @@ var runCommand = (cmd, args) => new Promise((resolve6) => {
   });
 });
 var isWebp = (bytes) => bytes.length > 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
+function orientationOf(bytes) {
+  if (bytes.length < 4 || bytes.readUInt16BE(0) !== 65496) return 1;
+  for (let at = 2; at + 4 <= bytes.length && bytes[at] === 255; at += 2 + bytes.readUInt16BE(at + 2)) {
+    while (bytes[at + 1] === 255 && at + 5 <= bytes.length) at += 1;
+    const mark = bytes[at + 1];
+    if (mark === 218) return 1;
+    const tiff = at + 10;
+    if (mark !== 225 || tiff + 8 > bytes.length || bytes.toString("latin1", at + 4, at + 10) !== "Exif\0\0") continue;
+    const little = bytes.toString("latin1", tiff, tiff + 2) === "II";
+    const u16 = (from) => from + 2 > bytes.length ? 0 : little ? bytes.readUInt16LE(from) : bytes.readUInt16BE(from);
+    const dir = tiff + (little ? bytes.readUInt32LE(tiff + 4) : bytes.readUInt32BE(tiff + 4));
+    for (let entry = 0, count = u16(dir); entry < count; entry += 1) if (u16(dir + 2 + entry * 12) === 274) return u16(dir + 10 + entry * 12) || 1;
+    return 1;
+  }
+  return 1;
+}
 var kb = (size) => `${Math.max(1, Math.round(size / 1024))} KB`;
 async function webpOf(file, bytes, run3 = runCommand) {
   if (!TO_WEBP.test(file)) return { bytes, note: "" };
+  if (orientationOf(bytes) !== 1) return { bytes, note: "sent as is: the photo is stored turned, and a webp of it could show on its side" };
   let found2 = false;
   for (const converter of CONVERTERS) {
-    const output = join16(tmpdir(), `cr-put-${randomBytes3(6).toString("hex")}.webp`);
+    const output = join16(tmpdir(), `cr-put-${randomBytes4(6).toString("hex")}.webp`);
     try {
       const ran = await run3(converter.cmd, converter.args(file, output));
       if (ran === "missing") continue;
@@ -6540,8 +6676,8 @@ async function runnerCommand(harness2, dir, session) {
 
 // src/runner.ts
 import { spawn as spawn3 } from "node:child_process";
-import { randomUUID as randomUUID4 } from "node:crypto";
-import { lstat as lstat3, mkdir as mkdir10, readdir as readdir9, readFile as readFile19, rename as rename4, rm as rm11, writeFile as writeFile6 } from "node:fs/promises";
+import { createHash as createHash7, randomUUID as randomUUID4 } from "node:crypto";
+import { lstat as lstat3, mkdir as mkdir10, readdir as readdir9, rename as rename4, rm as rm11, stat as stat12, unlink, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname3, join as join19, parse as parse3, resolve as resolve2, sep } from "node:path";
 
@@ -6575,7 +6711,7 @@ var TITLES = {
   audit: "Rights trail"
 };
 var EXPORT_FORMAT = "commonrig-export";
-var EXPORT_VERSION = 8;
+var EXPORT_VERSION = 9;
 var EXPORT_SPEC_URL = "https://commonrig.com/docs/data/export-format/";
 var MINE_NOTE = "Your own prompts with their replies, and every project, item type, item, request, thread, doc, report, file record, schedule, learning, handover, milestone, checklist, environment record, build, tag, shared label, rig page and quota line you can see in this workspace. File bytes download from Files. Report pages are in the JSON.";
 var TEXT_FIELDS = ["description", "verbatim", "body", "plan", "outcome", "summary", "what", "decision", "ask", "text", "reply", "locator", "detail", "changes", "command"];
@@ -6825,19 +6961,25 @@ async function runnerCall(dir, name, args, fetcher = fetch) {
     headers: { authorization: `Bearer ${token4}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
   });
-  if (response.status === 401) await dropAccessToken(dir);
+  if (response.status === 401) {
+    await dropAccessToken(dir).catch(() => void 0);
+    return { error: { code: "signed_out", message: "the server did not take this sign-in. If the next poll says so too, run runner connect again" } };
+  }
   if (response.status === 403) return { error: { code: "forbidden", message: "this sign-in is not a runner. Run runner connect again" } };
   if (!response.ok) return { error: { code: "http", message: `the server answered ${response.status}` } };
   const body = await response.text();
   const data = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? body.split("\n").filter((row) => row.startsWith("data:")).at(-1)?.slice(5) : body;
-  const reply = JSON.parse(data ?? "null");
-  const text2 = (reply?.result?.content?.[0]?.text ?? "").split("\n")[0] ?? "";
   try {
-    return JSON.parse(text2 || "{}");
+    const reply = JSON.parse(data ?? "null");
+    if (reply?.error) return { error: { code: "rpc", message: reply.error.message ?? "the server refused the call" } };
+    const answer = JSON.parse((reply?.result?.content?.[0]?.text ?? "").split("\n")[0] ?? "");
+    if (typeof answer !== "object" || !answer) throw new Error("no record");
+    return answer;
   } catch {
     return { error: { code: "bad_reply", message: "the server answered in a shape this runner does not read" } };
   }
 }
+var wontRun = (declared, allowed) => declared === null ? "set to execute, but this runner is prompt only: sign it in again with runner connect and pick the agent it may start, start it with --execute and that agent, then clear this delegation, pick this runner again and set it to execute" : allowed === null ? `set to execute, but this runner was started without it: start it with --execute ${declared}, then clear this delegation, pick this runner again and set it to execute` : `set to execute, but this runner may start ${declared} and was started with --execute ${allowed}: use one for both, then clear this delegation, pick this runner again and set it to execute`;
 function commandFor(harness2, briefPath, windows = process.platform === "win32") {
   const run3 = harness2 === "claude" ? "claude -p" : harness2 === "codex" ? "codex exec -" : "opencode run";
   if (harness2 === "custom") return "node <plugin folder>/helper/helper.mjs runner --once --execute custom";
@@ -6916,20 +7058,29 @@ async function readLinks(links, read4 = readLink) {
   return { env };
 }
 var summaryOf = (tail) => maskSecrets(tail.trim().slice(-SUMMARY_CHARS));
-async function readPrompted(dir) {
-  try {
-    return new Set(JSON.parse(await readFile19(join19(dir, "prompted.json"), "utf8")));
-  } catch {
-    return /* @__PURE__ */ new Set();
-  }
-}
+var BRIEF_MS = 2 * 864e5;
 async function writeBrief(dir, record) {
   const folder = join19(dir, "briefs");
   await mkdir10(folder, { recursive: true, mode: 448 });
-  const path = join19(folder, `${record.id.replace(/[^\w-]/g, "_")}.md`);
+  const name = record.id.replace(/[^\w-]/g, "_");
+  const of = Number.isSafeInteger(record.delegated_at) ? Number(record.delegated_at) : 0;
+  const file = `${name}.${of}.${createHash7("sha256").update(record.brief).digest("hex").slice(0, 8)}.md`;
+  const path = join19(folder, file);
   await writeFile6(path, record.brief, { mode: 384 });
+  for (const other of await readdir9(folder)) {
+    const [, id, at, words] = /^([\w-]+?)(?:\.(\d+)(?:\.([0-9a-f]{8}))?)?\.md$/.exec(other) ?? [];
+    if (other === file || id !== name) continue;
+    const older = at === void 0 || Number(at) < of;
+    const old = words !== void 0 && Date.now() - ((await stat12(join19(folder, other)).catch(() => null))?.mtimeMs ?? Date.now()) > BRIEF_MS;
+    if (older || old) await unlink(join19(folder, other)).catch(() => void 0);
+  }
   return path;
 }
+async function report(dir, args, fetcher) {
+  const said2 = await runnerCall(dir, "runner_report", args, fetcher).catch((error) => ({ error: { code: "no_reply", message: error instanceof Error ? error.message : "the server did not answer" } }));
+  return said2.error || said2.status === args.status ? said2 : { error: { code: "bad_reply", message: "the server did not say it noted that" } };
+}
+var NOT_ITS = /* @__PURE__ */ new Set(["not_found", "not_runner", "paused", "forbidden", "signed_out", "not_signed_in"]);
 async function execute(dir, handle, harness2, record, io) {
   const call = (name, args) => runnerCall(dir, name, args, io.fetch);
   const echo = record.delegated_at === void 0 ? {} : { delegated_at: record.delegated_at };
@@ -6953,8 +7104,8 @@ async function execute(dir, handle, harness2, record, io) {
 
 ${record.brief}` : record.brief;
   const begin = { id: record.id, status: "started", summary: `${harness2} on this machine`, ...echo };
-  let started = await call("runner_report", { ...begin, ...session ? { run_session: session } : {} });
-  if (session && started.error?.message?.includes("run_session")) started = await call("runner_report", begin);
+  let started = await report(dir, { ...begin, ...session ? { run_session: session } : {} }, io.fetch);
+  if (session && started.error?.message?.includes("run_session")) started = await report(dir, begin, io.fetch);
   if (started.error) {
     io.say(`  ${record.id} not run: ${started.error.message ?? started.error.code}`);
     return;
@@ -7044,7 +7195,6 @@ async function runnerOnce(dir, allowed, io) {
     if (files !== null) io.say(`export done: ${files} files in ${exportDir(dir)}`);
   }
   if (!reply.due.length) return 0;
-  const prompted = await readPrompted(dir);
   for (const record of reply.due) {
     const harness2 = allowed && reply.runner.harness === allowed ? allowed : null;
     io.say(`${record.id} ${record.kind}: ${record.title}${record.project ? ` (${record.project})` : ""}${record.priority ? `, ${record.priority}` : ""}`);
@@ -7052,21 +7202,27 @@ async function runnerOnce(dir, allowed, io) {
       await execute(dir, reply.handle, harness2, record, io);
       continue;
     }
-    if (prompted.has(record.id) && !io.ask) continue;
     const path = await writeBrief(dir, record);
+    const noted = await report(dir, { id: record.id, status: "prompted", ...record.delegated_at === void 0 ? {} : { delegated_at: record.delegated_at } }, io.fetch);
+    const refused = noted.error && NOT_ITS.has(noted.error.code ?? "") ? `${noted.error.code}: ${noted.error.message ?? ""}` : null;
+    if (noted.stale || refused) {
+      const left2 = await unlink(path).then(() => "", () => `. Its brief could not be removed: delete ${path}`);
+      io.say(`${refused ? `  not handed over: ${refused}` : "  delegated again since: its new brief comes at the next poll"}${left2}`);
+      continue;
+    }
     const use = harness2 ?? reply.runner.harness ?? "claude";
+    const why = record.mode === "execute" || record.mode_note !== void 0 ? wontRun(reply.runner.harness, allowed) : null;
     io.say(`  brief: ${path}
-  run it: ${commandFor(use, path)}`);
-    await runnerCall(dir, "runner_report", { id: record.id, status: "prompted" }, io.fetch);
-    prompted.add(record.id);
+  run it: ${commandFor(use, path)}${why ? `
+  ${why}` : ""}`);
+    if (noted.error) io.say(`  not noted, so it may come again: ${noted.error.code}: ${noted.error.message ?? ""}`);
     if (io.ask && harness2 && await io.ask(`  run ${record.id} with ${harness2} now? [y/N] `)) await execute(dir, reply.handle, harness2, record, io);
   }
-  await writeFile6(join19(dir, "prompted.json"), JSON.stringify([...prompted].slice(-200)), { mode: 384 }).catch(() => void 0);
   return reply.due.length;
 }
 
 // src/held-many.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 var HOUR = 36e5;
 var AGES = [["under a day", 24], ["1 to 7 days", 7 * 24], ["7 to 28 days", 28 * 24]];
 var SESSION_CHARS = 8;
@@ -7104,12 +7260,14 @@ function heldSummary(entries, now, named) {
 var NAMES = "may name another workspace";
 var ELSEWHERE = "typed for another workspace";
 var UNKNOWN2 = "not known which workspace it was typed for";
+var FOREIGN = "typed under another sign-in: place it by its id if it is yours";
 var UNREAD = "the workspaces could not be read just now, so what it names is not known";
 var CUT = "words are missing from it, so what it named is not known";
 var namesOther = (entry, route) => entry.why === "mixed" || entry.why === "after_elsewhere" || entry.why === "unsure" || entry.elsewhere === true || route !== null && strays(route, [entry.row.text], entry.dest ?? entry.home ?? route.here);
 function staysHeld(entry, slug, route) {
   if (entry.row.split || !asTyped(entry.row)) return CUT;
-  const dest = typedFor(route, entry);
+  if (!entry.queued && foreign(entry, route)) return FOREIGN;
+  const dest = entry.queued ? entry.dest ?? null : typedFor(route, entry);
   return dest === slug ? strays(route, [entry.row.text], slug) ? NAMES : null : dest ? ELSEWHERE : UNKNOWN2;
 }
 function heldOf(entries, which) {
@@ -7122,7 +7280,7 @@ function heldOf(entries, which) {
   const sessions = new Set(found2.map((entry) => entry.row.client_session)).size;
   return sessions > 1 ? `${sessions} sessions start so: give more of its id` : sessions ? found2 : "nothing held from that session";
 }
-var codeOf = (rows, to) => createHash7("sha256").update(JSON.stringify([to, rows.map((entry) => entry.id).sort()])).digest("hex").slice(0, 8);
+var codeOf = (rows, to) => createHash8("sha256").update(JSON.stringify([to, rows.map((entry) => entry.id).sort()])).digest("hex").slice(0, 8);
 var NOT_DONE = {
   paused: "capture is paused for it",
   spool_full: "the send queue is full",
@@ -7155,19 +7313,21 @@ async function placeMany(dir, rows, to, route, now, how) {
 function manyLine({ went, left: left2 }, to, check) {
   const did = to === "drop" ? check ? "would be dropped for good" : "dropped" : check ? `would be sent to ${to}` : `sent to ${to} with the next capture send`;
   const why = /* @__PURE__ */ new Map();
+  const other = to === "drop" ? 0 : went.filter((entry) => entry.queued).length;
   for (const one2 of left2) why.set(one2, (why.get(one2) ?? 0) + 1);
   return [
     `${counted(went.length, "row")} in ${counted(messages(went), "message")} ${did}`,
+    ...other ? [`${counted(other, "row")} of these ${other === 1 ? "was" : "were"} typed under another sign-in, and ${check ? "would go" : "went"} under the one saved now`] : [],
     ...left2.length ? [`${counted(left2.length, "row")} ${check ? "would stay" : "stayed"} held:`, ...[...why].map(([reason, count]) => `  ${count}: ${reason}`)] : []
   ].join("\n");
 }
 
 // src/cli.ts
-import { mkdir as mkdir14, readFile as readFile25 } from "node:fs/promises";
+import { mkdir as mkdir14, readFile as readFile24 } from "node:fs/promises";
 
 // src/sweep.ts
 import { execFile as execFile5, spawn as spawn4 } from "node:child_process";
-import { lstat as lstat4, opendir, readFile as readFile20, realpath as realpath2, rm as rm12, rmdir, unlink, writeFile as writeFile7 } from "node:fs/promises";
+import { lstat as lstat4, opendir, readFile as readFile19, realpath as realpath2, rm as rm12, rmdir, unlink as unlink2, writeFile as writeFile7 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname2 } from "node:os";
 import { join as join20, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
@@ -7207,7 +7367,7 @@ async function sweepHosts(dir, env = process.env) {
   const from = (list2) => Array.isArray(list2) ? list2.map(String).map((name) => name.trim()).filter(isArtifactHost).slice(0, 8) : [];
   const said2 = from((env.COMMONRIG_HOSTS ?? "").split(","));
   if (said2.length) return said2;
-  const saved = from(await readFile20(join20(dir, SWEEP_HOSTS), "utf8").then((text2) => JSON.parse(text2), () => null));
+  const saved = from(await readFile19(join20(dir, SWEEP_HOSTS), "utf8").then((text2) => JSON.parse(text2), () => null));
   if (saved.length) return saved;
   const own = hostname2().split(".")[0]?.toLowerCase() ?? "";
   return isArtifactHost(own) ? [own] : [];
@@ -7218,7 +7378,7 @@ async function saveSweepHosts(dir, hosts) {
   return names;
 }
 async function sweepDue(dir, now) {
-  const state = await readFile20(join20(dir, SWEEP_STATE), "utf8").then((text2) => JSON.parse(text2), () => null);
+  const state = await readFile19(join20(dir, SWEEP_STATE), "utf8").then((text2) => JSON.parse(text2), () => null);
   return !state || typeof state.ran_at !== "number" || now - state.ran_at >= SWEEP_EVERY_MS || state.ran_at > now;
 }
 async function takeSweep(dir, now) {
@@ -7271,7 +7431,7 @@ async function readTree(root) {
   return { links, holds };
 }
 var findLinks = async (root) => (await readTree(root))?.links ?? null;
-var unlinkLink = (path) => rmdir(path).catch(() => unlink(path));
+var unlinkLink = (path) => rmdir(path).catch(() => unlink2(path));
 async function dropLinks(root) {
   const links = await findLinks(root);
   if (links === null) return false;
@@ -7401,17 +7561,17 @@ async function runSweep(deps) {
 }
 
 // src/sale-export.ts
-import { createHash as createHash8, createHmac as createHmac5, randomBytes as randomBytes5 } from "node:crypto";
+import { createHash as createHash9, createHmac as createHmac5, randomBytes as randomBytes6 } from "node:crypto";
 import { mkdir as mkdir11 } from "node:fs/promises";
 import { join as join23 } from "node:path";
 
 // src/sale-logs.ts
-import { readdir as readdir10, readFile as readFile21, stat as stat11 } from "node:fs/promises";
+import { readdir as readdir10, readFile as readFile20, stat as stat13 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
 import { join as join21 } from "node:path";
 
 // src/sale-redact.ts
-import { createHmac as createHmac4, randomBytes as randomBytes4 } from "node:crypto";
+import { createHmac as createHmac4, randomBytes as randomBytes5 } from "node:crypto";
 
 // src/sale-lookalike.ts
 var ID2 = "ITM|REQ|RPT|DOC|CRD|HND|SCH|THR|FIL|CHK|RUL|PKG|MIL|TST|PAG|BLD|TAG|HST|SVC|JOB|RBK|PLC|ACC|DI|RQ|RV|AD|HO|CD|LN";
@@ -7498,7 +7658,7 @@ function emphasised(hay, at, end) {
   }
   return false;
 }
-function signed(hay, from, to, start, end) {
+function signed2(hay, from, to, start, end) {
   let [left2, right] = [start, end];
   for (let at = start - 1; at >= from && start - at <= WHOLE_MAX; at -= 1) {
     const sign = hay[at];
@@ -7533,7 +7693,7 @@ function lookalikes(raw) {
     if (!typed) return false;
     let span = typedLike(text2) ? [start, end] : null;
     if (!span && new RegExp("\\p{Nd}", "u").test(text2)) {
-      span = signed(hay, from2, to, start, end);
+      span = signed2(hay, from2, to, start, end);
       if (span && !typedLike(hay.slice(...span))) span = null;
     }
     if (!span) return false;
@@ -7727,7 +7887,7 @@ var PROTECT = [
 ];
 var OWN = { kind: "protect", pattern: /\[(?:(?:TOKEN|VAULT|CARD|ACCOUNT|HANDLE|LOOKALIKE|URL|EMAIL|HOST|NAME|HEX|IP|PHONE|WORD):[0-9a-f]{4}|BLOB \d+ chars)\]|<path>(?:\.[\w]{1,10})?/g };
 var escape2 = (text2) => text2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function createRun(installKey2, words, runKey = randomBytes4(32).toString("hex")) {
+function createRun(installKey2, words, runKey = randomBytes5(32).toString("hex")) {
   const clean = [...new Set(words.flatMap((word) => [cleanWord(word)].filter((one2) => one2 !== null && one2.length >= 2)))];
   return { installKey: installKey2, runKey, words: clean, ids: /* @__PURE__ */ new Map(), uuids: /* @__PURE__ */ new Map() };
 }
@@ -8280,7 +8440,7 @@ function parseCodexLog(text2, key) {
 var claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || join21(homedir4(), ".claude");
 var codexHome = (env = process.env) => env.CODEX_HOME || join21(homedir4(), ".codex");
 var list = (dir) => readdir10(dir).catch(() => []);
-var isDir = (path) => stat11(path).then((info) => info.isDirectory(), () => false);
+var isDir = (path) => stat13(path).then((info) => info.isDirectory(), () => false);
 var listed2 = (dir) => readdir10(dir).catch((error) => error.code === "ENOENT" ? [] : null);
 var BESIDE = /\.(?:meta|prefix)\.json$/;
 var CALLS_FOLDER = "model-calls";
@@ -8319,7 +8479,7 @@ async function indexLogs(claude, codex) {
   return found2;
 }
 async function readSessionLog(file, key) {
-  const text2 = await readFile21(file.path, "utf8");
+  const text2 = await readFile20(file.path, "utf8");
   const log = file.harness === "codex" ? parseCodexLog(text2, key) : parseClaudeLog(text2, key);
   if (file.subagents) log.dropped["subagent-log"] = file.subagents;
   log.words = wordsIn2(text2);
@@ -8330,7 +8490,7 @@ async function readSubagentLogs(file, key) {
   if (paths.length !== file.subagents) throw new Error("subagent logs not listed");
   return Promise.all(
     [...paths, ...file.besidePaths ?? []].map(async (path) => {
-      const text2 = await readFile21(path, "utf8");
+      const text2 = await readFile20(path, "utf8");
       return { ...parseClaudeLog(text2, key), words: wordsIn2(text2) };
     })
   );
@@ -8745,7 +8905,7 @@ function lineNames(line, of) {
 }
 
 // src/sale-reach.ts
-import { readFile as readFile22 } from "node:fs/promises";
+import { readFile as readFile21 } from "node:fs/promises";
 import { join as join22 } from "node:path";
 var REACHED = "a tool call reached another workspace";
 var UNPLACED = "a CommonRig call this export cannot place";
@@ -9174,7 +9334,7 @@ async function harnessServers(paths, cwd) {
   const servers = /* @__PURE__ */ new Map();
   const read4 = async (path, parse4) => {
     try {
-      parse4(await readFile22(path, "utf8"), servers);
+      parse4(await readFile21(path, "utf8"), servers);
       return true;
     } catch (error) {
       return error.code === "ENOENT";
@@ -9478,8 +9638,8 @@ async function gateSession(session, file, n, gate, installKey2) {
   return { ...outcome, n, output: { lines, project } };
 }
 var filesOf = (n) => [`sessions/${n}.jsonl`];
-var sha256 = (text2) => createHash8("sha256").update(text2).digest("hex");
-var runIdAt = (now) => `sale-${new Date(now).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}-${randomBytes5(2).toString("hex")}`;
+var sha256 = (text2) => createHash9("sha256").update(text2).digest("hex");
+var runIdAt = (now) => `sale-${new Date(now).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}-${randomBytes6(2).toString("hex")}`;
 function reportEntry(one2) {
   const preview = one2.state === "preview";
   return {
@@ -9521,7 +9681,7 @@ function reportMarkdown(runId, summary, entries, ownedReplies) {
 }
 async function runSale(options, deps) {
   const dryRun = options.dryRun || options.previewWork;
-  const nonce = randomBytes5(32).toString("hex");
+  const nonce = randomBytes6(32).toString("hex");
   const fetched = await fetchSessions(options, deps.call, nonce);
   const [names, neverSend] = await Promise.all([readNames(deps.dataDir), readNeverSend(deps.dataDir)]);
   const lists = names === null || neverSend === "unreadable" ? null : { names, neverSend };
@@ -9598,12 +9758,12 @@ ${EXPORT_NOTICE}`;
 var RELEASE_KEYS = ["MCowBQYDK2VwAyEAi8y0ShXULz6qfSv9l7mpyj8fZqgZO1b00YJwYg6Yozc="];
 
 // src/where.ts
-import { mkdir as mkdir12, readFile as readFile23, realpath as realpath3, rm as rm13, writeFile as writeFile8 } from "node:fs/promises";
+import { mkdir as mkdir12, readFile as readFile22, realpath as realpath3, rm as rm13, writeFile as writeFile8 } from "node:fs/promises";
 import { basename as basename3, dirname as dirname4, join as join24, resolve as resolve4 } from "node:path";
 
 // src/release.ts
-import { createHash as createHash9, createPublicKey, verify } from "node:crypto";
-var releaseDigest = (bytes) => createHash9("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
+import { createHash as createHash10, createPublicKey, verify } from "node:crypto";
+var releaseDigest = (bytes) => createHash10("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\r\n/g, "\n"), "latin1").digest("hex");
 function parseManifest(text2) {
   try {
     const value = JSON.parse(text2);
@@ -9639,7 +9799,7 @@ function checkRelease(keys, manifestText, bundle, signature) {
 // src/where.ts
 var WHERE_FILE = "helper.json";
 var WHERE_KEPT_FILE = "where-kept.json";
-var read3 = (path) => readFile23(path).catch(() => null);
+var read3 = (path) => readFile22(path).catch(() => null);
 async function launcherProblem(launcher, keys) {
   if (!launcher) return "no launcher path";
   if (keys.length === 0) return "not a signed release: no release key pinned";
@@ -9676,7 +9836,7 @@ async function noteWhere(args) {
   }
   const text2 = JSON.stringify({ path: launcher, data: args.data });
   const file = join24(args.home, WHERE_FILE);
-  if (await readFile23(file, "utf8").catch(() => null) !== text2) {
+  if (await readFile22(file, "utf8").catch(() => null) !== text2) {
     await mkdir12(args.home, { recursive: true });
     await writeAtomic(file, text2);
   }
@@ -9686,7 +9846,7 @@ async function noteWhere(args) {
 async function whereStatus(home, data) {
   let named;
   try {
-    named = JSON.parse(await readFile23(join24(home, WHERE_FILE), "utf8")).data;
+    named = JSON.parse(await readFile22(join24(home, WHERE_FILE), "utf8")).data;
   } catch {
     return { helper_json: "missing", kept_why: await keptWhy(data) };
   }
@@ -9696,7 +9856,7 @@ async function whereStatus(home, data) {
 }
 async function keptWhy(data) {
   try {
-    const value = JSON.parse(await readFile23(join24(data, WHERE_KEPT_FILE), "utf8")).why;
+    const value = JSON.parse(await readFile22(join24(data, WHERE_KEPT_FILE), "utf8")).why;
     return typeof value === "string" ? value : null;
   } catch {
     return null;
@@ -9705,7 +9865,7 @@ async function keptWhy(data) {
 
 // src/data-dir.ts
 import { existsSync } from "node:fs";
-import { mkdir as mkdir13, readFile as readFile24 } from "node:fs/promises";
+import { mkdir as mkdir13, readFile as readFile23 } from "node:fs/promises";
 import { basename as basename4, dirname as dirname5, join as join25, resolve as resolve5, sep as sep3 } from "node:path";
 var PLUGIN_DATA_NAME = "commonrig-commonrig";
 function launcherDataDir(launcher) {
@@ -9785,7 +9945,7 @@ async function writeShim(dir, launcher) {
   if (!isLauncher2(launcher)) return false;
   const text2 = shimText(launcher);
   const file = join25(dir, SHIM_FILE);
-  if (await readFile24(file, "utf8").catch(() => null) === text2) return false;
+  if (await readFile23(file, "utf8").catch(() => null) === text2) return false;
   await mkdir13(dir, { recursive: true });
   await writeAtomic(file, text2);
   return true;
@@ -9960,6 +10120,7 @@ ${args}`);
   if (!done.ok) process.exitCode = 1;
 }
 var RUNNER_USAGE = "usage: helper runner --once|--loop [--execute claude|codex|opencode|custom] | runner connect <url> [--project <p>] [--flagged] [--harness claude|codex|opencode|custom] [--no-browser] [--loopback] | runner disconnect";
+var RUNNER_START = "Start the runner with: helper runner --loop. To let it run what is set to execute, add --execute and the agent you picked for it. No agent picked: it is prompt only, and signing it in again changes that";
 async function runRunner(flags2) {
   const dir = runnerDir();
   await mkdir14(dir, { recursive: true, mode: 448 });
@@ -9975,7 +10136,7 @@ async function runRunner(flags2) {
     const extra = { ...project ? { project } : {}, ...rest.includes("--flagged") ? { flagged: "1" } : {}, ...harness2 ? { harness: harness2 } : {} };
     if (!rest.includes("--loopback")) {
       const done = await runDeviceAfresh(url, machineAsks("runner", rest, extra), rest);
-      if (done.includes("runner")) console.log("start the runner with: helper runner --loop");
+      if (done.includes("runner")) console.log(RUNNER_START);
       process.exit(0);
     }
     await connect({
@@ -9992,7 +10153,7 @@ ${authorizeUrl}`);
       },
       pasted: noBrowser ? pastedLine() : void 0
     });
-    console.log(`signed in: this machine runs as your runner. The sign-in is in ${dir}. Start it with: helper runner --loop`);
+    console.log(`signed in: this machine runs as your runner. The sign-in is in ${dir}. ${RUNNER_START}`);
     process.exit(0);
   }
   if (action === "disconnect") {
@@ -10188,21 +10349,30 @@ async function runHook(flags2) {
   }
 }
 async function runNeverSend(dir, args) {
-  const line = args.length === 1 && args[0] === "-" ? await readStdin() : args.join(" ");
-  const [action, ...rest] = neverSendArgs(line.trim());
+  const line = args.length === 1 ? (args[0] === "-" ? await readStdin() : args[0] ?? "").trim() : null;
+  const said2 = (listed3 = []) => line === null ? shellEntries(args, listed3) : neverSendArgs(line, listed3);
+  const [action, ...rest] = said2();
   const words = rest.map(cleanWord).filter((word) => word !== null);
-  const gone = new Set(words.map((word) => word.toLowerCase()));
   const mode = rest[0];
-  const change2 = action === "add" && words.length ? (list2) => ({ ...list2, words: [.../* @__PURE__ */ new Set([...list2.words, ...words])] }) : action === "remove" && words.length ? (list2) => ({ ...list2, words: list2.words.filter((word) => !gone.has(word.toLowerCase())) }) : action === "mode" && (mode === "drop" || mode === "mask") ? (list2) => ({ ...list2, mode }) : null;
+  const change2 = action === "add" && words.length ? (list2) => ({ ...list2, words: [.../* @__PURE__ */ new Set([...list2.words, ...words])] }) : action === "remove" && rest.some((word) => unwrapped(word)) ? (list2) => withoutEntries(list2, said2([...list2.words, ...list2.unusable ?? []]).slice(1).filter((word) => unwrapped(word))) : action === "mode" && (mode === "drop" || mode === "mask") ? (list2) => ({ ...list2, mode }) : null;
+  const refused = action === "add" ? [...new Set(rest.map(wordProblem).filter((problem) => problem !== null))] : [];
+  if (refused.length) {
+    console.log(`not added: ${rest.length - words.length} of ${rest.length}. ${refused.join(", and ")}`);
+    process.exitCode = 2;
+    if (!words.length) return;
+  }
+  const size = (list2) => list2.words.length + (list2.unusable?.length ?? 0);
+  let took = 0;
   const read4 = change2 ? await changeNeverSend(dir, (list2) => {
     const next = change2(list2);
-    return next.words.length > MAX_WORDS ? null : next;
+    took = size(list2) - size(next);
+    return next.words.length > MAX_WORDS && next.words.length > list2.words.length ? null : next;
   }) : await readNeverSend(dir);
   if (read4 === "unreadable") {
     console.log(`never-send.json in ${dir} can't be read, so capture holds back every prompt and reply until it's fixed or removed`);
     process.exitCode = 1;
   } else if (read4 === "busy") {
-    console.log("not changed: another command is changing the list. Try again");
+    console.log("not changed: the list is being changed elsewhere. Try again");
     process.exitCode = 1;
   } else if (read4 === null) {
     console.log(`the list holds at most ${MAX_WORDS} entries`);
@@ -10210,9 +10380,9 @@ async function runNeverSend(dir, args) {
   } else if (change2 && action === "mode") {
     console.log(read4.mode === "drop" ? "never-send: a prompt or reply with a listed word stays on this machine" : "never-send: listed words are swapped for [withheld] before anything is sent");
   } else if (change2) {
-    console.log(`never-send: ${read4.words.length} on the list${action === "add" ? ", kept on this machine only" : ""}`);
+    console.log(`${action === "remove" && !took ? "nothing on the list matches that. " : ""}never-send: ${read4.words.length} on the list${action === "add" ? ", kept on this machine only" : ""}`);
   } else if (action === "list") {
-    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, file: join26(dir, "never-send.json") }));
+    console.log(JSON.stringify({ mode: read4.mode, words: read4.words, ...read4.unusable ? { never_match: read4.unusable } : {}, file: join26(dir, "never-send.json") }));
   } else {
     console.log('usage: helper never-send add <word or "a phrase"...> | remove <word...> | mode drop|mask | list');
     process.exitCode = 2;
@@ -10232,7 +10402,7 @@ async function runNames(dir, flags2) {
     if (live) await flush(dir, live, Date.now(), true).catch(() => void 0);
     console.log(`${action === "add" ? "added" : "removed"}. ${kept.length} private name${kept.length === 1 ? "" : "s"} on this machine, in ${join26(dir, NAMES_FILE)}`);
   } else if (action === "check" && name) {
-    const texts = await readFile25(name, "utf8").then((raw) => JSON.parse(raw.replace(/^﻿/, ""))).catch(() => null);
+    const texts = await readFile24(name, "utf8").then((raw) => JSON.parse(raw.replace(/^﻿/, ""))).catch(() => null);
     if (!Array.isArray(texts)) {
       console.log("not checked: the file must hold a JSON list of texts, one a record");
       process.exitCode = 2;
